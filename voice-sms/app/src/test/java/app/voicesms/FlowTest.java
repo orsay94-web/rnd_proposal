@@ -119,6 +119,7 @@ public class FlowTest {
     }
 
     private void ready() {
+        wait(5_000);
         shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).triggerOnReadyForSpeech(new Bundle());
         wait(0);
     }
@@ -317,13 +318,17 @@ public class FlowTest {
         assertTrue(ClaudeFormatter.detail(e, ncp.substring(0, 42)).startsWith("키가 잘못 복사"));
     }
 
-    @Test public void 목록에_없는_사람이면_보내지_않는다() throws Exception {
+    @Test public void 목록에_없는_사람이면_내용을_두고_누구인지_묻는다() throws Exception {
         claude(200, "{\"recipient\":\"철수\",\"text\":\"도착했어.\"}");
         activity.startVoice();
         hear("철수한테 나 방금 도착했다고 해 줘");
         awaitProposal();
-        assertEquals("철수, 찾지 못했어요. 보내지 않았어요", state());
+        assertEquals("누구에게 보낼까요?", shown());
         assertNull(sent());
+        hear("김민수");
+        hear("보내");
+        assertEquals("01000000002", sent().getDestinationAddress());
+        assertEquals("도착했어.", sent().getParts().get(0));
     }
 
     @Test public void 클로드가_이름을_비우면_폰이_찾은_사람에게_보낸다() throws Exception {
@@ -388,32 +393,21 @@ public class FlowTest {
         assertNull(sent());
     }
 
-    @Test public void 카톡은_내용을_물어_카톡_화면을_연다() {
+    @Test public void 카톡으로_보내_달라면_문자로_보내지_않는다() {
+        java.util.List<Store.Recipient> people = Arrays.asList(new Store.Recipient("막내둥이", "01000000004"));
+        java.util.List<Store.Recipient> none = new ArrayList<>();
+        for (String h : new String[] {"막내둥이 카톡 보내줘", "막내둥이에게 카톡보내기", "막내둥이 카톡", "카톡 보내줘", "카톡보내기",
+                "막내둥이한테 도착했다고 카톡 보내 줘", "막내둥이 카톡 하나 보내 줘", "카톡으로 막내둥이한테 도착했다고 보내 줘", "막내둥이에게 카톡으로 이따 갈게"}) {
+            assertTrue(h, Addressee.forTalk(h, people, none));
+        }
+        for (String h : new String[] {"막내둥이한테 카톡 봤어?", "막내둥이한테 카톡 확인하라고 문자 보내 줘", "막내둥이한테 도착하면 카톡 보내 줘",
+                "막내둥이한테 카톡으로 보냈어", "카톡 왔어", "이따 카톡"}) {
+            assertFalse(h, Addressee.forTalk(h, people, none));
+        }
         activity.startVoice();
-        hear("막내둥이 카톡 보내줘");
-        assertEquals("뭐라고 보낼까요?", state());
-        hear("도착했어");
-        assertNull(shadowOf(activity).peekNextStartedActivity());
-        hear("보내");
-        wait(1000);
-        Intent i = shadowOf(activity).getNextStartedActivity();
-        assertEquals("com.kakao.talk", i.getPackage());
-        assertEquals("도착했어", i.getStringExtra(Intent.EXTRA_TEXT));
+        hear("김민수 카톡 보내 줘");
+        assertEquals("카톡은 보낼 수 없어요. 문자만 보내요", state());
         assertNull(sent());
-    }
-
-    @Test public void 카톡이라는_말이_내용이면_문자로_보낸다() {
-        String[][] cases = {
-                {"막내둥이 카톡 보내줘", "막내둥이 문자 보내줘"},
-                {"막내둥이한테 도착했다고 카톡 보내 줘", "막내둥이한테 도착했다고 문자 보내 줘"},
-                {"카톡으로 막내둥이한테 도착했다고 보내 줘", "막내둥이한테 도착했다고 보내 줘"},
-                {"막내둥이에게 카톡으로 이따 갈게", "막내둥이에게 이따 갈게"},
-                {"엄마한테 카톡 봤어?", null},
-                {"엄마한테 카톡 확인하라고 문자 보내 줘", null}};
-        for (String[] c : cases) assertEquals(c[1], Addressee.withoutTalk(c[0]));
-        Addressee a = Addressee.findTalk(Arrays.asList("막내둥이 늦는다고 문자 보내 줘"));
-        assertEquals("막내둥이", a.to.get(0).name);
-        assertEquals("늦는다고 문자 보내 줘", a.rest.get(0));
     }
 
     @Test public void 조사_없이_이름만_불러도_내용을_묻는다() {
@@ -470,7 +464,10 @@ public class FlowTest {
         assertEquals("번호를 다 듣지 못했어요. 보내지 않았어요", state());
         activity.startVoice();
         hear("홍길동한테 도착했다고 보내 줘");
-        assertEquals("홍길동, 찾지 못했어요. 보내지 않았어요", state());
+        assertEquals("누구에게 보낼까요?", shown());
+        hear("홍길동");
+        hear("홍길동이라고");
+        assertEquals("누구인지 못 들어서 보내지 않았어요", state());
         assertNull(sent());
     }
 
@@ -482,7 +479,8 @@ public class FlowTest {
         activity = Robolectric.buildActivity(MainActivity.class, new Intent("test")).setup().get();
         activity.startVoice();
         hear("도착했어");
-        assertEquals("누구에게 보낼지 못 들었어요. 보내지 않았어요", state());
+        assertEquals("누구에게 보낼까요?", shown());
+        hear("취소");
         activity.startVoice();
         hear("박영희한테 도착했어");
         hear("보내");
@@ -722,12 +720,9 @@ public class FlowTest {
                 {"박영희님께 도착했다고 보내 줘", "박영희에게 도착했어"},
                 {"영희한테 도착했어", "박영희에게 도착했어"},
                 {"철호한테 도착했어", "누구"},
-                {"삼촌한테 도착했다고 보내 줘", "안 보냄"},
+                {"삼촌한테 도착했다고 보내 줘", "누구"},
                 {"공일공 일이삼사 오육칠팔로 이따 갈게", "010-1234-5678에게 이따 갈게"},
                 {"010-1234-5678 도착했어", "010-1234-5678에게 도착했어"},
-                {"막내둥이 카톡 보내줘", "막내둥이에게 카톡 ?"},
-                {"막내둥이 카톡", "막내둥이에게 카톡 ?"},
-                {"막내둥이한테 카톡으로 도착했다고 보내줘", "막내둥이에게 카톡 도착했어"},
                 {"취소", "취소"},
                 {"그만", "취소"},
                 // 명령을 다르게 말해도 같다.
@@ -751,13 +746,10 @@ public class FlowTest {
                 {"콩콩이 말고 막내둥이에게 문자보내기", "막내둥이에게 ?"},
                 {"박영희에게 문자보내기", "박영희에게 ?"},
                 {"박영희 문자보내기", "박영희에게 ?"},
-                {"삼촌에게 보내기", "안 보냄"},
+                {"삼촌에게 보내기", "누구"},
                 {"막내둥이에게 도착했다고 문자보내기", "막내둥이에게 도착했어"},
                 {"막내둥이에게 도착했다고 문자 하나 보내 줘", "막내둥이에게 도착했어"},
                 {"막내둥이 도착했다고 보내기", "막내둥이에게 도착했어"},
-                {"막내둥이에게 카톡보내기", "막내둥이에게 카톡 ?"},
-                {"막내둥이 카톡 하나 보내 줘", "막내둥이에게 카톡 ?"},
-                {"막내둥이에게 도착했다고 카톡 보내기", "막내둥이에게 카톡 도착했어"},
                 {"문자보내기", "누구"},
                 {"문자 하나 보내 줘", "누구"},
                 {"문자 보내고 싶어", "누구"},
@@ -792,7 +784,7 @@ public class FlowTest {
             cases.add(new String[] {h, "취소"});
         }
         for (String h : new String[] {"다시", "다시 말할게", "내용 바꿔 줘", "내용이 틀렸어"}) {
-            cases.add(new String[] {h, "콩콩이에게 잠시만요"});
+            cases.add(new String[] {h, "콩콩이에게 다시 말해 주세요"});
         }
         // 뜻이 분명하지 않으면 보내지 않고 다시 묻는다.
         for (String h : new String[] {"어", "됐어", "이대로 보내", "나중에 보내", "뭐라고"}) {
@@ -815,5 +807,73 @@ public class FlowTest {
         assertEquals("01000000001", sent().getDestinationAddress());
         assertEquals("길이 막혀서 늦을 것 같아.", sent().getParts().get(0));
         assertEquals("내용을 두 번 묻지 않는다", 1, server.getRequestCount());
+    }
+
+    private void open() {
+        controller.pause().stop().destroy();
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent(Intent.ACTION_MAIN)).setup();
+        activity = controller.get();
+        wait(5_000);
+    }
+
+    @Test public void 열면_먼저_묻고_이름과_내용을_차례로_듣는다() throws Exception {
+        open();
+        assertEquals("누구에게 보낼까요?", shown());
+        ready();
+        shot("ask-first");
+        hear("김민수");
+        assertEquals("김민수에게", shown());
+        assertEquals("뭐라고 보낼까요?", state());
+        hear("도착했어");
+        assertEquals("보낼까요?", state());
+        assertNull(sent());
+        hear("보내");
+        assertEquals("01000000002", sent().getDestinationAddress());
+        assertEquals("도착했어", sent().getParts().get(0));
+    }
+
+    @Test public void 먼저_물을_때_여러_가지로_대답해도_된다() {
+        String[][] cases = {{"김민수한테 도착했다고 보내 줘", "김민수에게", "보낼까요?"}, {"민수요", "김민수에게", "뭐라고 보낼까요?"},
+                {"영희", "박영희에게", "뭐라고 보낼까요?"}, {"김민수에게 문자보내기", "김민수에게", "뭐라고 보낼까요?"},
+                {"문자보내기", "누구에게 보낼까요?", ""}, {"막내딩이", "누구에게 보낼까요?", ""}, {"도착했어", "누구에게 보낼까요?", ""},
+                {"공일공 일이삼사 오육칠팔", "010-1234-5678에게", "뭐라고 보낼까요?"},
+                {"김민수 카톡 보내 줘", "누구에게 보낼까요?", "카톡은 보낼 수 없어요. 문자만 보내요"}, {"아니야", "누구에게 보낼까요?", "취소했어요"}};
+        for (String[] c : cases) {
+            open();
+            hear(c[0]);
+            assertEquals(c[0], c[1], shown());
+            assertEquals(c[0], c[2], state());
+        }
+    }
+
+    @Test public void 이름_없이_내용만_말하면_고른_사람에게_보내지_않고_묻는다() {
+        open();
+        hear("이따 갈게");
+        assertEquals("누구에게 보낼까요?", shown());
+        hear("김민수");
+        assertEquals("김민수에게", shown());
+        hear("보내");
+        assertEquals("01000000002", sent().getDestinationAddress());
+        assertEquals("이따 갈게", sent().getParts().get(0));
+    }
+
+    @Test public void 대답이_없으면_한_번만_더_묻는다() {
+        open();
+        hear();
+        assertTrue(activity.findViewById(R.id.state).isShown());
+        assertEquals("", state());
+        hear();
+        assertEquals("잘 못 들었어요. 보내지 않았어요", state());
+        assertNull(sent());
+    }
+
+    @Test public void 다시_말해도_받는_사람은_그대로다() {
+        open();
+        hear("김민수한테 도착했어");
+        hear("내용 바꿔 줘");
+        hear("조금 늦어요 미안해요");
+        assertEquals("김민수에게", shown());
+        hear("보내");
+        assertEquals("01000000002", sent().getDestinationAddress());
     }
 }

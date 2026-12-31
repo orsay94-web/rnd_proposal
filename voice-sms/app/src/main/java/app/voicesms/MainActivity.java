@@ -62,6 +62,7 @@ import java.util.function.Consumer;
 public class MainActivity extends Activity {
     static final int COUNTDOWN_SECONDS = 3;
     private static final String CANCEL = "(?:취소|그만)(?:해|할래|해 ?줘|해 ?주세요)?[.!]?";
+    private static final int VOICE_WAIT_MS = 3_000;
     private static final long UNLOCK_WAIT_MS = 60_000;
     private static final int MAX_CHOICES = 4;
     private static final long SEND_TIMEOUT_MS = 30_000;
@@ -109,6 +110,10 @@ public class MainActivity extends Activity {
     private View panelPicker;
     private TextView sendButton;
     private TextView cancelButton;
+    /** 이름을 부르지 않았을 때 받는 사람. null이면 묻는다. */
+    private Store.Recipient fallback;
+    /** 음성 준비가 끝났다(실패도 포함). */
+    private boolean ttsAnswered;
     /** 이때까지 화면이 열리면 듣기 시작한다. 0이면 듣지 않는다. */
     private long listenUntil;
 
@@ -130,6 +135,7 @@ public class MainActivity extends Activity {
         buildUi();
         tts = new TextToSpeech(this, status -> {
             if (isDestroyed()) return;
+            ttsAnswered = true;
             if (status != TextToSpeech.SUCCESS || tts == null) {
                 warnNoVoice();
                 return;
@@ -172,7 +178,7 @@ public class MainActivity extends Activity {
         if (listenUntil == 0 || getSystemService(KeyguardManager.class).isKeyguardLocked()) return;
         boolean inTime = SystemClock.elapsedRealtime() < listenUntil;
         listenUntil = 0;
-        if (inTime) main.post(this::startVoice);
+        if (inTime) main.post(this::startAsking);
     }
 
     @Override
@@ -238,10 +244,41 @@ public class MainActivity extends Activity {
         }
         loadContacts();
         int f = begin(store.current(), "");
-        listenForMessage(f);
+        fallback = store.current();
+        listenForMessage(f, null);
     }
 
-    private void listenForMessage(int f) {
+    /** 앱이 먼저 "누구에게 보낼까요?"라고 묻는다. 고른 사람이 있어도 부르지 않으면 보내지 않는다. */
+    void startAsking() {
+        if (active || !ready(this::startAsking,
+                Manifest.permission.SEND_SMS, Manifest.permission.RECORD_AUDIO)) return;
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("이 폰에서 음성인식을 찾지 못했어요. 구글 앱이 켜져 있는지 확인해 주세요.");
+            return;
+        }
+        loadContacts();
+        int f = begin(null, "");
+        fallback = null;
+        whenVoiceReady(f, VOICE_WAIT_MS, () -> askFirst(f, true));
+    }
+
+    /** 앱을 막 열었을 때는 읽어 주는 음성이 준비될 때까지 잠깐 기다린다. */
+    private void whenVoiceReady(int f, int left, Runnable next) {
+        if (f != flow) return;
+        if (ttsAnswered || left <= 0) next.run();
+        else main.postDelayed(() -> whenVoiceReady(f, left - 100, next), 100);
+    }
+
+    private void askFirst(int f, boolean mayAskAgain) {
+        panelTo.setText("누구에게 보낼까요?");
+        panelState.setText("");
+        speak(mayAskAgain ? "누구에게 보낼까요?" : "못 들었어요. 누구에게 보낼까요?", () -> {
+            if (f == flow) listenForMessage(f, mayAskAgain ? () -> askFirst(f, false) : null);
+        });
+    }
+
+    /** onSilence가 있으면 아무 말도 못 들었을 때 그만두지 않고 이어 간다. */
+    private void listenForMessage(int f, Runnable onSilence) {
         message = "";
         panelText.setText("");
         sendButton.setVisibility(View.GONE);
@@ -250,16 +287,22 @@ public class MainActivity extends Activity {
         showPartial = true;
         listen(f, "듣고 있어요", said -> {
             if (said.isEmpty()) {
-                finishFlow("잘 못 들었어요. 보내지 않았어요");
+                if (onSilence != null) onSilence.run();
+                else finishFlow("잘 못 들었어요. 보내지 않았어요");
                 return;
             }
-            if (said.get(0).trim().matches(CANCEL)) {
+            if (said.get(0).trim().matches(CANCEL)
+                    || fallback == null && said.get(0).trim().matches("아니(?:야|요)?|됐어요?")) {
                 finishFlow("취소했어요");
                 return;
             }
             List<String> heard = Addressee.inOrder(said, store.recipients, contacts());
+            if (Addressee.forTalk(said.get(0), store.recipients, contacts())) {
+                finishFlow("카톡은 보낼 수 없어요. 문자만 보내요");
+                return;
+            }
             if (Addressee.onlyOrder(heard)) {
-                askWho(f, null, () -> askContent(f));
+                askWho(f, "", () -> askContent(f));
                 return;
             }
             // "막내둥이"처럼 받는 사람만 말했거나 "받는 사람 바꿔 줘"라고 한 경우
@@ -269,21 +312,22 @@ public class MainActivity extends Activity {
                 return;
             }
             if (c != null && heard.get(0).trim().matches("(?:받는\\s?사람|수신자).*")) {
-                askWho(f, c.unknown, () -> askContent(f));
+                askWho(f, missing(c.unknown), () -> askContent(f));
                 return;
             }
-            List<String> talk = new ArrayList<>();
-            for (String h : heard) {
-                String t = Addressee.withoutTalk(h);
-                if (t != null) talk.add(t);
-                else if (talk.isEmpty()) break;
+            if (fallback == null && heard.get(0).trim().matches("\\S+(?:\\s(?:씨|님))?")) {
+                // "누구에게 보낼까요?"에 "영희"처럼 이름의 일부만 답했거나, 이름을 잘못 들었다.
+                List<Store.Recipient> to = Addressee.who(heard, store.recipients, contacts());
+                if (!to.isEmpty()) {
+                    choose(f, to, () -> askContent(f));
+                    return;
+                }
+                if (Addressee.soundsLikeName(heard.get(0)) && !store.phrases.contains(heard.get(0).trim())) {
+                    askWho(f, missing(heard.get(0).trim()), () -> askContent(f));
+                    return;
+                }
             }
-            Addressee a = talk.isEmpty() ? Addressee.find(heard, store.recipients, contacts())
-                    : Addressee.findTalk(talk);
-            if (!talk.isEmpty() && a.to.isEmpty()) {
-                finishFlow("카톡을 누구에게 보낼지 못 들었어요. 보내지 않았어요");
-                return;
-            }
+            Addressee a = Addressee.find(heard, store.recipients, contacts());
             if (a.brokenNumber) {
                 finishFlow("번호를 다 듣지 못했어요. 보내지 않았어요");
                 return;
@@ -302,18 +346,23 @@ public class MainActivity extends Activity {
     }
 
     private void askContent(int f) {
+        askContent(f, true);
+    }
+
+    private void askContent(int f, boolean mayAskAgain) {
         List<Store.Recipient> to = Collections.singletonList(target);
         message = "";
         sendButton.setVisibility(View.GONE);
         panelText.setText("");
-        showPicker(!target.kakao);
+        showPicker(true);
         panelState.setText("뭐라고 보낼까요?");
-        speak(Addressee.say(target) + "에게 " + (target.kakao ? "카톡으로 " : "") + "뭐라고 보낼까요?", () -> {
+        speak(Addressee.say(target) + "에게 " + "뭐라고 보낼까요?", () -> {
             if (f != flow) return;
             showPartial = true;
             listen(f, "듣고 있어요", heard -> {
                 SpeechParser.Result r = SpeechParser.parse(heard, new ArrayList<>(), store.phrases);
-                if (r == null) finishFlow("잘 못 들었어요. 보내지 않았어요");
+                if (r == null && mayAskAgain) askContent(f, false);
+                else if (r == null) finishFlow("잘 못 들었어요. 보내지 않았어요");
                 else if (r.text.matches(CANCEL)) finishFlow("취소했어요");
                 else arrange(f, heard, r, to, null);
             });
@@ -326,7 +375,7 @@ public class MainActivity extends Activity {
                 ? Collections.singletonList(store.recipients.get(local.recipient)) : to;
         // 등록한 문구로 맞춰졌으면 그대로 쓰는 편이 빠르고 정확하다.
         if (store.claudeKey.isEmpty() || store.phrases.contains(local.text)) {
-            if (people.isEmpty() && unknown != null) notFound(unknown);
+            if (people.isEmpty() && unknown != null) askWho(f, missing(unknown), local.text);
             else deliver(f, people, local.text, "");
         } else {
             askClaude(f, heard, local, people, unknown);
@@ -347,7 +396,7 @@ public class MainActivity extends Activity {
             if (answered[0] || f != flow) return;
             answered[0] = true;
             if (r == null) {
-                if (people.isEmpty() && unknown != null) notFound(unknown);
+                if (people.isEmpty() && unknown != null) askWho(f, missing(unknown), local.text);
                 else deliver(f, people, local.text, problem[0] + " 들은 대로 읽을게요. ");
                 return;
             }
@@ -357,7 +406,8 @@ public class MainActivity extends Activity {
             } else if (to.isEmpty() && r.called != null) {
                 to = Addressee.match(r.called, store.recipients, contacts());
                 if (to.isEmpty()) {
-                    notFound(r.called);
+                    if (r.text.isEmpty()) askWho(f, missing(r.called), () -> askContent(f));
+                    else askWho(f, missing(r.called), r.text);
                     return;
                 }
             }
@@ -383,17 +433,18 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void notFound(String name) {
+    private String missing(String name) {
+        if (name == null) return "";
         boolean allowed = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
-        finishFlow((allowed ? "" : "연락처 권한이 없어서 ") + name + ", 찾지 못했어요. 보내지 않았어요");
+        return (allowed ? "" : "연락처 권한이 없어서 ") + name + ", 찾지 못했어요. ";
     }
 
     private void deliver(int f, List<Store.Recipient> to, String text, String notice) {
-        if (to.isEmpty() && store.current() == null) {
-            finishFlow("누구에게 보낼지 못 들었어요. 보내지 않았어요");
+        if (to.isEmpty() && fallback == null) {
+            askWho(f, notice, text);
             return;
         }
-        choose(f, to.isEmpty() ? Collections.singletonList(store.current()) : to, () -> propose(f, text, notice));
+        choose(f, to.isEmpty() ? Collections.singletonList(fallback) : to, () -> propose(f, text, notice));
     }
 
     /** 한 명이면 바로, 여럿이면 물어서 target을 정한 뒤 이어 간다. */
@@ -404,7 +455,7 @@ public class MainActivity extends Activity {
             askWhich(f, people, next, true);
         } else {
             target = people.get(0);
-            panelTo.setText(target.name + "에게" + (target.kakao ? " 카톡" : ""));
+            panelTo.setText(target.name + "에게");
             markPicked();
             next.run();
         }
@@ -440,19 +491,30 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 받는 사람을 다시 묻는다. */
-    private void askWho(int f, String unknown, Runnable next) {
+    /** 내용은 들었고 받는 사람만 모를 때 */
+    private void askWho(int f, String notice, String text) {
+        panelText.setText(text);
+        askWho(f, notice + text + ". ", () -> propose(f, text, ""));
+    }
+
+    /** 받는 사람을 묻는다. notice는 먼저 읽어 줄 말이다. */
+    private void askWho(int f, String notice, Runnable next) {
+        askWho(f, notice, next, true);
+    }
+
+    private void askWho(int f, String notice, Runnable next, boolean mayAskAgain) {
         showPartial = false;
         showPicker(false);
         sendButton.setVisibility(View.GONE);
         panelTo.setText("누구에게 보낼까요?");
         panelState.setText("");
-        speak((unknown == null ? "" : unknown + ", 찾지 못했어요. ") + "누구에게 보낼까요?", () -> {
+        speak(notice + "누구에게 보낼까요?", () -> {
             if (f != flow) return;
             listen(f, "이름이나 번호를 말하세요", heard -> {
                 List<Store.Recipient> to = Addressee.who(heard, store.recipients, contacts());
                 if (!to.isEmpty()) choose(f, to, next);
                 else if (SpeechParser.answer(heard) == SpeechParser.Answer.NO) finishFlow("취소했어요");
+                else if (mayAskAgain) askWho(f, heard.isEmpty() ? "못 들었어요. " : missing(heard.get(0)), next, false);
                 else finishFlow("누구인지 못 들어서 보내지 않았어요");
             });
         });
@@ -476,7 +538,7 @@ public class MainActivity extends Activity {
 
     private void markPicked() {
         for (int i = 0; i < panelPeople.getChildCount(); i++) {
-            boolean on = target != null && !target.kakao && store.recipients.get(i).number.equals(target.number);
+            boolean on = target != null && store.recipients.get(i).number.equals(target.number);
             TextView b = (TextView) panelPeople.getChildAt(i);
             b.setSelected(on);
             b.setTextColor(on ? BG : TEXT);
@@ -492,11 +554,9 @@ public class MainActivity extends Activity {
         message = text;
         showPartial = false;
         panelText.setText(message);
-        showPicker(!target.kakao);
+        showPicker(true);
         sendButton.setVisibility(View.VISIBLE);
-        String warn = target.kakao ? "카톡은 화면에서 직접 골라야 해요. " : "";
-        confirm(f, notice + warn + Addressee.say(target) + "에게" + (target.kakao ? " 카톡" : "") + ". "
-                + message + (target.kakao ? ". 카톡을 열까요?" : ". 보낼까요?"), true);
+        confirm(f, notice + Addressee.say(target) + "에게. " + message + ". 보낼까요?", true);
     }
 
     /** 말하기를 시작할 때 따로 읽기 시작하므로 여기서는 거의 기다리지 않는다. */
@@ -525,12 +585,8 @@ public class MainActivity extends Activity {
                 Addressee c = Addressee.change(heard, store.recipients, contacts());
                 if (c != null) {
                     String text = message;
-                    boolean talk = target.kakao;
-                    Runnable next = () -> {
-                        if (talk) target = Store.Recipient.kakao(target.name);
-                        propose(f, text, "");
-                    };
-                    if (c.to.isEmpty()) askWho(f, c.unknown, next);
+                    Runnable next = () -> propose(f, text, "");
+                    if (c.to.isEmpty()) askWho(f, missing(c.unknown), next);
                     else choose(f, c.to, next);
                     return;
                 }
@@ -542,7 +598,12 @@ public class MainActivity extends Activity {
                         finishFlow("취소했어요");
                         break;
                     case RETRY:
-                        listenForMessage(f);
+                        // 이름을 다시 부르지 않으면 지금 받는 사람에게 보낸다.
+                        fallback = target;
+                        panelState.setText("다시 말해 주세요");
+                        speak("다시 말해 주세요", () -> {
+                            if (f == flow) listenForMessage(f, null);
+                        });
                         break;
                     default:
                         if (mayAskAgain) confirm(f, "보내, 또는 취소라고 말해 주세요", false);
@@ -563,7 +624,7 @@ public class MainActivity extends Activity {
         if (ttsReady) tts.stop();
         target = to;
         message = text;
-        panelTo.setText(to == null ? "받는 사람을 불러 주세요" : to.name + "에게");
+        panelTo.setText(to == null ? "누구에게 보낼까요?" : to.name + "에게");
         markPicked();
         panelText.setText(text);
         panelHeard.setText("");
@@ -576,10 +637,6 @@ public class MainActivity extends Activity {
 
     private void send() {
         if (sending || !active || message.isEmpty()) return;
-        if (target.kakao) {
-            sendTalk();
-            return;
-        }
         int f = ++flow;
         sending = true;
         stopListening();
@@ -611,23 +668,6 @@ public class MainActivity extends Activity {
         main.postDelayed(() -> {
             if (f == flow && sending) finishFlow("보냈는지 확인하지 못했어요. 문자 앱에서 확인해 주세요");
         }, SEND_TIMEOUT_MS);
-    }
-
-    /** 카카오톡은 다른 앱이 대화방에 바로 보내는 방법을 주지 않는다. 내용을 넘기고 받는 사람은 직접 고르게 한다. */
-    private void sendTalk() {
-        Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage("com.kakao.talk")
-                .putExtra(Intent.EXTRA_TEXT, message);
-        String result = "카톡을 열게요. " + target.name + ", 직접 골라 주세요";
-        finishFlow(result, result);
-        int f = flow;
-        speak(result, () -> {
-            if (f != flow) return;
-            try {
-                startActivity(share);
-            } catch (ActivityNotFoundException e) {
-                finishFlow("카톡을 찾지 못했어요. 보내지 않았어요");
-            }
-        });
     }
 
     private void finishSend(boolean ok) {
@@ -884,7 +924,7 @@ public class MainActivity extends Activity {
 
         CheckBox open = new CheckBox(this);
         open.setId(R.id.listen_on_open);
-        open.setText("앱을 열면 바로 듣기");
+        open.setText("앱을 열면 먼저 물어보기");
         open.setTextColor(MUTED);
         open.setTextSize(16);
         open.setMinHeight(dp(48));

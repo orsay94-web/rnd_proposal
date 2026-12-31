@@ -43,11 +43,6 @@ final class Addressee {
     private static final Pattern SEND = Pattern.compile("^(?:문자|메시지|메세지)?\\s*(?:로|를|좀)?\\s*(?:보내|전해)");
 
     private static final String TALK = "(?:카\\s?톡|까\\s?톡|카카오\\s?톡)";
-    private static final Pattern TALK_LAST = Pattern.compile(
-            "^(.*?)\\s*" + TALK + "\\s*(?:으로|로|을|를|좀|하나)?\\s*(?:답장)?\\s*((?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?[.!]?)$");
-    private static final Pattern TALK_ONLY = Pattern.compile("^(\\S{2,12}?)(?:한테|에게|께)?\\s+" + TALK + "[.!]?$");
-    private static final Pattern TALK_FIRST = Pattern.compile("^(.{1,12}?(?:한테|에게|께)\\s*)?" + TALK + "(?:으로|로)\\s+(.+)$");
-    private static final Pattern QUOTED = Pattern.compile("^(\\S+)\\s+(.+[라다냐자]고\\s*(?:문자|메시지|메세지).*)$");
     private static final Pattern NAME_ONLY = Pattern.compile("^(.{1,12}?)\\s+((?:문자|메시지|메세지)\\s*(?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?[.!]?)$");
 
     private static final String MSG = "(?:문자|메시지|메세지)(?:로|를|좀)?";
@@ -66,27 +61,24 @@ final class Addressee {
 
     private static final String ORDER = "(?:(?:보내|전송하|쓰|하)기(?:\\s*해\\s?(?:줘|주세요))?|(?:보내|전송해|써|적어|남겨|해)\\s*(?:줘요|줘라|줘|주세요|줄래|줄래요|달라고|봐)"
             + "|보내|보내라|보내자|보낼래|보낼게|보낼게요|보내고\\s?싶어|보내려고|보내야\\s?돼|전송|전송해|쓸래|할래)";
-    private static final Pattern NAME_ORDER = Pattern.compile("^(.{1,12}?)\\s*" + TO + "?\\s*(?:(" + MSG + "|" + TALK
-            + "(?:으로|로|을|를|좀)?)\\s*(?:하나만|하나|한\\s?통|좀)?\\s*" + ORDER + ")[.!?]?$");
+    private static final Pattern NAME_ORDER = Pattern.compile("^(.{1,12}?)\\s*" + TO + "?\\s*(?:" + MSG
+            + "\\s*(?:하나만|하나|한\\s?통|좀)?\\s*" + ORDER + ")[.!?]?$");
     private static final Pattern TO_ORDER = Pattern.compile("^(.{1,12}?)\\s*" + TO
             + "\\s*(?:보내|전송하)기(?:\\s*해\\s?(?:줘|주세요))?[.!?]?$");
-    private static final Pattern QUOTED_ORDER = Pattern.compile("^(.+[라다냐자]고)\\s*(" + MSG + "|" + TALK
-            + "(?:으로|로|을|를|좀)?)?\\s*(?:하나만|하나|한\\s?통|좀)?\\s*(?:(?:보내|전송하)기(?:\\s*해\\s?(?:줘|주세요))?"
+    private static final Pattern QUOTED_ORDER = Pattern.compile("^(.+[라다냐자]고)\\s*(?:" + MSG
+            + ")?\\s*(?:하나만|하나|한\\s?통|좀)?\\s*(?:(?:보내|전송하)기(?:\\s*해\\s?(?:줘|주세요))?"
             + "|(?:보내|전송해|써|적어|남겨)\\s*(?:줘요|줘라|줘|주세요|줄래|줄래요|봐)|보내|보내라|전송|전송해)[.!?]?$");
 
     /** "막내둥이에게 문자보내기", "막내둥이 문자 하나 써 줘"처럼 여러 가지로 하는 지시를 "보내 줘"로 맞춘다. */
     private static String plainOrder(String t, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
         Matcher m = NAME_ORDER.matcher(t);
         if (m.matches() && !person(m.group(1), false, registered, contacts).isEmpty()) {
-            return m.group(1) + "한테 " + (m.group(2).matches(TALK + ".*") ? "카톡" : "문자") + " 보내 줘";
+            return m.group(1) + "한테 문자 보내 줘";
         }
         m = TO_ORDER.matcher(t);
         if (m.matches()) return m.group(1) + "한테 문자 보내 줘";
         m = QUOTED_ORDER.matcher(t);
-        if (m.matches()) {
-            return m.group(1) + (m.group(2) != null && m.group(2).matches(TALK + ".*") ? " 카톡" : "") + " 보내 줘";
-        }
-        return t;
+        return m.matches() ? m.group(1) + " 보내 줘" : t;
     }
 
     /** 말의 순서를 "누구한테 무엇이라고 보내 줘"로 맞춘다. "콩콩이 말고 막내둥이한테"에서는 앞사람을 뺀다. */
@@ -113,36 +105,24 @@ final class Addressee {
         return !heard.isEmpty() && ORDER_ONLY.matcher(heard.get(0)).matches();
     }
 
-    /** 카카오톡으로 보내 달라는 말이면 "카톡"을 뺀 말, 아니면 null. "카톡 봤어?" 같은 내용은 해당하지 않는다. */
-    static String withoutTalk(String heard) {
-        String h = heard.trim();
-        Matcher last = TALK_LAST.matcher(h);
-        if (last.matches()) return (last.group(1) + " 문자 " + last.group(2)).trim();
-        Matcher only = TALK_ONLY.matcher(h);
-        if (only.matches()) return only.group(1) + " 문자 보내 줘";
-        Matcher first = TALK_FIRST.matcher(h);
-        return first.matches() ? (first.group(1) == null ? "" : first.group(1)) + first.group(2) : null;
+    /** "막내딩이"처럼 한마디이고 문장으로 끝나지 않으면 이름을 잘못 들은 것으로 본다. "도착했어"는 내용이다. */
+    static boolean soundsLikeName(String said) {
+        String t = SpeechParser.strip(said);
+        return t.length() >= 2 && t.length() <= 8 && !t.matches(".*(?:[어아해야요지까네게니래자줘다고음임중]|ㅋ+|ㅎ+)$");
     }
 
-    /** 카카오톡으로 받을 사람을 떼어 낸다. 이름이 없으면 to가 비어 있다. */
-    static Addressee findTalk(List<String> heard) {
-        String name = null;
-        List<String> rest = new ArrayList<>();
-        for (String h : heard) {
-            String said = null;
-            String body = h;
-            for (Pattern p : new Pattern[] {SpeechParser.TO, QUOTED, NAME_ONLY}) {
-                Matcher m = p.matcher(h);
-                if (said != null || !m.matches()) continue;
-                said = m.group(1).trim();
-                body = m.group(2);
-            }
-            if (said == null) continue;
-            if (name == null) name = said;
-            rest.add(body);
-        }
-        return new Addressee(name == null ? Collections.emptyList()
-                : Collections.singletonList(Store.Recipient.kakao(name)), null, false, rest, heard);
+    private static final Pattern TALK_ORDER = Pattern.compile("^(?:.*?(?<!면)(?<!면\\s))?" + TALK
+            + "\\s*(?:으로|로|을|를|좀)?\\s*(?:하나만|하나|한\\s?통|답장)?\\s*" + ORDER + "[.!?]?$");
+    private static final Pattern BY_TALK = Pattern.compile("^(?:.{1,12}?" + TO + "\\s*" + TALK
+            + "(?:으로|로)\\s+(?!보냈|보낸|봤|줬|온|왔).+|" + TALK + "(?:으로|로)\\s.*(?:보내|전해)\\s*(?:줘요|줘|주세요|줄래|기)[.!?]?)$");
+    private static final Pattern NAME_TALK = Pattern.compile("^(.{1,12}?)\\s*" + TO + "?\\s*" + TALK + "[.!?]?$");
+
+    /** 카카오톡으로 보내 달라는 말. 이 앱은 문자만 보내므로 문자로 잘못 보내지 않게 가려낸다. "카톡 봤어?"는 내용이다. */
+    static boolean forTalk(String heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        String t = heard.trim();
+        Matcher m = NAME_TALK.matcher(t);
+        return TALK_ORDER.matcher(t).matches() || BY_TALK.matcher(t).matches()
+                || m.matches() && !person(m.group(1), false, registered, contacts).isEmpty();
     }
 
     static Addressee find(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
@@ -432,7 +412,7 @@ final class Addressee {
 
     /** 번호로 부른 사람은 숫자를 하나씩 읽는다. */
     static String say(Store.Recipient r) {
-        return !r.kakao && r.name.equals(r.number) || r.name.matches("01[0-9]-[0-9]{3,4}-[0-9]{4}") ? sayDigits(r.name) : r.name;
+        return r.name.equals(r.number) || r.name.matches("01[0-9]-[0-9]{3,4}-[0-9]{4}") ? sayDigits(r.name) : r.name;
     }
 
     static String sayDigits(String s) {
