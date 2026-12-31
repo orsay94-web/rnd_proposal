@@ -354,61 +354,18 @@ public class FlowTest {
         assertNull(sent());
     }
 
-    private static final String REPLY = "test.REPLY";
-
-    private void talkFrom(String sender, String room, boolean group) {
-        android.app.RemoteInput in = new android.app.RemoteInput.Builder("text").setLabel("답장").build();
-        android.app.PendingIntent p = android.app.PendingIntent.getBroadcast(app, sender.hashCode(),
-                new Intent(REPLY).setPackage(app.getPackageName()), android.app.PendingIntent.FLAG_MUTABLE);
-        android.app.Notification.Builder b = new android.app.Notification.Builder(app, "c")
-                .setSmallIcon(R.drawable.ic_mic).setContentTitle(sender).setContentText("내용")
-                .addAction(new android.app.Notification.Action.Builder(null, "답장", p).addRemoteInput(in).build());
-        if (room != null) b.setSubText(room);
-        android.app.Notification n = b.build();
-        n.extras.putBoolean("android.isGroupConversation", group);
-        KakaoReplies.remember("com.kakao.talk", n);
-    }
-
-    @Test public void 카톡은_내용을_물어_알림의_답장으로_보낸다() {
-        KakaoReplies.clear();
-        String[] got = {null};
-        app.registerReceiver(new android.content.BroadcastReceiver() {
-            @Override public void onReceive(android.content.Context c, Intent i) {
-                got[0] = android.app.RemoteInput.getResultsFromIntent(i).getCharSequence("text").toString();
-            }
-        }, new IntentFilter(REPLY), android.content.Context.RECEIVER_NOT_EXPORTED);
-        talkFrom("귀염둥이", null, false);
+    @Test public void 카톡은_내용을_물어_카톡_화면을_연다() {
         activity.startVoice();
         hear("귀염둥이 카톡 보내줘");
         assertEquals("뭐라고 보낼까요?", state());
         hear("도착했어");
-        wait(400);
-        assertNull(got[0]);
-        hear("보내");
-        assertEquals("도착했어", got[0]);
-        assertEquals("귀염둥이에게 보낼 카톡을 전달했어요", state());
-        assertNull("문자로는 보내지 않는다", sent());
-    }
-
-    @Test public void 답장할_수_없는_상대는_카톡_화면을_연다() {
-        KakaoReplies.clear();
-        activity.startVoice();
-        hear("귀염둥이한테 카톡으로 도착했다고 보내 줘");
+        assertNull(shadowOf(activity).peekNextStartedActivity());
         hear("보내");
         wait(1000);
         Intent i = shadowOf(activity).getNextStartedActivity();
         assertEquals("com.kakao.talk", i.getPackage());
         assertEquals("도착했어", i.getStringExtra(Intent.EXTRA_TEXT));
         assertNull(sent());
-    }
-
-    @Test public void 단체방을_한_사람으로_착각하지_않는다() {
-        KakaoReplies.clear();
-        talkFrom("귀염둥이", null, true);
-        assertTrue(KakaoReplies.rooms().isEmpty());
-        talkFrom("귀염둥이", "가족방", true);
-        assertEquals("가족방", KakaoReplies.rooms().get(0).name);
-        assertFalse(KakaoReplies.canReply("귀염둥이"));
     }
 
     @Test public void 카톡이라는_말이_내용이면_문자로_보낸다() {
@@ -420,7 +377,7 @@ public class FlowTest {
                 {"엄마한테 카톡 봤어?", null},
                 {"엄마한테 카톡 확인하라고 문자 보내 줘", null}};
         for (String[] c : cases) assertEquals(c[1], Addressee.withoutTalk(c[0]));
-        Addressee a = Addressee.findTalk(Arrays.asList("귀염둥이 늦는다고 문자 보내 줘"), new ArrayList<>());
+        Addressee a = Addressee.findTalk(Arrays.asList("귀염둥이 늦는다고 문자 보내 줘"));
         assertEquals("귀염둥이", a.to.get(0).name);
         assertEquals("늦는다고 문자 보내 줘", a.rest.get(0));
     }

@@ -19,7 +19,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.provider.ContactsContract.CommonDataKinds.Phone;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -102,7 +101,6 @@ public class MainActivity extends Activity {
     private TextView panelState;
     private TextView sendButton;
     private TextView cancelButton;
-    private TextView talkButton;
 
     private final BroadcastReceiver sentReceiver = new BroadcastReceiver() {
         @Override
@@ -155,12 +153,6 @@ public class MainActivity extends Activity {
         if (talkNow || Intent.ACTION_VOICE_COMMAND.equals(a) || Intent.ACTION_ASSIST.equals(a)) {
             main.post(this::startVoice);
         }
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        talkButton.setText(KakaoReplies.allowed(this) ? "카톡 켜짐" : "카톡 꺼짐");
     }
 
     @Override
@@ -243,7 +235,7 @@ public class MainActivity extends Activity {
                 else if (talk.isEmpty()) break;
             }
             Addressee a = talk.isEmpty() ? Addressee.find(heard, store.recipients, contacts())
-                    : Addressee.findTalk(talk, KakaoReplies.rooms());
+                    : Addressee.findTalk(talk);
             if (!talk.isEmpty() && a.to.isEmpty()) {
                 finishFlow("카톡을 누구에게 보낼지 못 들었어요. 보내지 않았어요");
                 return;
@@ -404,10 +396,9 @@ public class MainActivity extends Activity {
         showPartial = false;
         panelText.setText(message);
         sendButton.setVisibility(View.VISIBLE);
-        String warn = target.kakao && !KakaoReplies.canReply(target.name)
-                ? "바로 보낼 수 없어서 카톡 화면을 열어야 해요. " : "";
+        String warn = target.kakao ? "카톡은 화면에서 직접 골라야 해요. " : "";
         confirm(f, notice + warn + Addressee.say(target) + "에게" + (target.kakao ? " 카톡" : "") + ". "
-                + message + ". 보낼까요?", true);
+                + message + (target.kakao ? ". 카톡을 열까요?" : ". 보낼까요?"), true);
     }
 
     /** 말하기를 시작할 때 따로 읽기 시작하므로 여기서는 거의 기다리지 않는다. */
@@ -509,12 +500,9 @@ public class MainActivity extends Activity {
         }, SEND_TIMEOUT_MS);
     }
 
+    /** 카카오톡은 다른 앱이 대화방에 바로 보내는 방법을 주지 않는다. 내용을 넘기고 받는 사람은 직접 고르게 한다. */
     private void sendTalk() {
-        if (KakaoReplies.reply(this, target.name, message)) {
-            finishFlow(target.name + "에게 보낼 카톡을 전달했어요");
-            return;
-        }
-        Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(KakaoReplies.KAKAO)
+        Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage("com.kakao.talk")
                 .putExtra(Intent.EXTRA_TEXT, message);
         String result = "카톡을 열게요. " + target.name + ", 직접 골라 주세요";
         finishFlow(result, result);
@@ -742,13 +730,7 @@ public class MainActivity extends Activity {
         claude.setMinHeight(dp(48));
         claude.setText(store.claudeKey.isEmpty() ? "Claude 꺼짐" : "Claude 켜짐");
         claude.setOnClickListener(v -> editClaudeKey(claude));
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
-        gap.rightMargin = dp(8);
-        top.addView(claude, gap);
-        talkButton = button("", 16, CARD, ACCENT);
-        talkButton.setMinHeight(dp(48));
-        talkButton.setOnClickListener(v -> explainTalk());
-        top.addView(talkButton, gap);
+        top.addView(claude);
         CheckBox keep = new CheckBox(this);
         keep.setText("화면 켜 두기");
         keep.setTextColor(MUTED);
@@ -948,24 +930,6 @@ public class MainActivity extends Activity {
                 .setNegativeButton("닫기", null);
         if (!store.claudeKey.isEmpty()) b.setNeutralButton("끄기", (d, w) -> saveClaudeKey(label, ""));
         b.show();
-    }
-
-    private void explainTalk() {
-        new AlertDialog.Builder(this)
-                .setTitle("카톡으로 보내기")
-                .setMessage("켠 뒤에 나에게 카톡을 보낸 사람에게는 말로 바로 답장할 수 있어요. 다른 사람은 카톡 화면이 열리고 직접 골라야 해요.\n\n"
-                        + "다음 화면의 '알림 접근'은 폰의 모든 알림을 볼 수 있는 권한이에요. "
-                        + "이 앱은 카톡 알림의 방 이름과 답장 단추만 기억하고, 알림 내용은 저장하거나 보내지 않아요.\n\n"
-                        + "켤 수 없게 막혀 있으면 폰 설정 > 애플리케이션 > 말로 문자 오른쪽 위 ⋮에서 '제한된 설정 허용'을 먼저 누르세요.")
-                .setPositiveButton("설정 열기", (d, w) -> {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                    } catch (ActivityNotFoundException e) {
-                        toast("폰 설정에서 '알림 접근'을 찾아 켜 주세요");
-                    }
-                })
-                .setNegativeButton("닫기", null)
-                .show();
     }
 
     private void saveClaudeKey(TextView label, String key) {

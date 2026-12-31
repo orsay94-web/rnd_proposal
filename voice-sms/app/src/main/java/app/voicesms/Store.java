@@ -16,7 +16,7 @@ final class Store {
     static final class Recipient {
         final String name;
         final String number;
-        /** 카카오톡 대화방. 이때 name은 방 이름이고 번호는 없다. */
+        /** 카카오톡 상대. 이때 name은 부른 이름이고 번호는 없다. */
         final boolean kakao;
 
         Recipient(String name, String number) {

@@ -58,18 +58,13 @@ final class Addressee {
         return first.matches() ? (first.group(1) == null ? "" : first.group(1)) + first.group(2) : null;
     }
 
-    /** 카카오톡 대화방을 찾는다. 답장할 수 있는 방이 아니어도 부른 이름은 남긴다. 이름이 없으면 to가 비어 있다. */
-    static Addressee findTalk(List<String> heard, List<Store.Recipient> rooms) {
+    /** 카카오톡으로 받을 사람을 떼어 낸다. 이름이 없으면 to가 비어 있다. */
+    static Addressee findTalk(List<String> heard) {
         String name = null;
-        List<Store.Recipient> to = Collections.emptyList();
         List<String> rest = new ArrayList<>();
         for (String h : heard) {
             String said = null;
             String body = h;
-            for (Store.Recipient r : rooms) {
-                if (h.startsWith(r.name + " ") && (said == null || r.name.length() > said.length())) said = r.name;
-            }
-            if (said != null) body = h.substring(said.length()).trim();
             for (Pattern p : new Pattern[] {SpeechParser.TO, QUOTED, NAME_ONLY}) {
                 Matcher m = p.matcher(h);
                 if (said != null || !m.matches()) continue;
@@ -78,11 +73,10 @@ final class Addressee {
             }
             if (said == null) continue;
             if (name == null) name = said;
-            if (to.isEmpty()) to = match(said, rooms, Collections.emptyList());
             rest.add(body);
         }
-        if (to.isEmpty() && name != null) to = Collections.singletonList(Store.Recipient.kakao(name));
-        return new Addressee(to, null, false, rest, heard);
+        return new Addressee(name == null ? Collections.emptyList()
+                : Collections.singletonList(Store.Recipient.kakao(name)), null, false, rest, heard);
     }
 
     static Addressee find(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
