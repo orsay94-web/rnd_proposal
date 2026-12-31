@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <item name="mic" type="id" />
+    <item name="title" type="id" />
+    <item name="message" type="id" />
+    <item name="body" type="id" />
     <item name="state" type="id" />
     <item name="send" type="id" />
     <item name="cancel" type="id" />
-    <item name="listen_on_open" type="id" />
-    <item name="picker" type="id" />
-    <item name="message" type="id" />
+    <item name="mic" type="id" />
 </resources>

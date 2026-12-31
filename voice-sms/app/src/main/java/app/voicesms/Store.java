@@ -25,10 +25,6 @@ final class Store {
 
     final List<Recipient> recipients = new ArrayList<>();
     final List<String> phrases = new ArrayList<>();
-    int selected;
-    boolean keepScreenOn;
-    /** 앱을 열면 바로 듣는다. */
-    boolean listenOnOpen;
     /** 연락처 권한은 없어도 쓸 수 있으므로 한 번만 묻는다. */
     boolean askedContacts;
     /** 비어 있으면 Claude를 쓰지 않는다. */
@@ -38,8 +34,6 @@ final class Store {
 
     Store(Context c) {
         prefs = c.getSharedPreferences("store", Context.MODE_PRIVATE);
-        keepScreenOn = prefs.getBoolean("keepScreenOn", false);
-        listenOnOpen = prefs.getBoolean("listenOnOpen", true);
         askedContacts = prefs.getBoolean("askedContacts", false);
         claudeKey = prefs.getString("claudeKey", "");
         try {
@@ -59,24 +53,12 @@ final class Store {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
-        selected = Math.max(0, Math.min(prefs.getInt("selected", 0), recipients.size() - 1));
-    }
-
-    Recipient current() {
-        return recipients.isEmpty() ? null : recipients.get(selected);
     }
 
     List<String> names() {
         List<String> out = new ArrayList<>();
         for (Recipient r : recipients) out.add(r.name);
         return out;
-    }
-
-    void removeRecipient(int i) {
-        recipients.remove(i);
-        if (i < selected) selected--;
-        selected = Math.max(0, Math.min(selected, recipients.size() - 1));
-        save();
     }
 
     void save() {
@@ -88,9 +70,6 @@ final class Store {
             prefs.edit()
                     .putString("recipients", r.toString())
                     .putString("phrases", new JSONArray(phrases).toString())
-                    .putInt("selected", selected)
-                    .putBoolean("keepScreenOn", keepScreenOn)
-                    .putBoolean("listenOnOpen", listenOnOpen)
                     .putBoolean("askedContacts", askedContacts)
                     .putString("claudeKey", claudeKey)
                     .apply();

@@ -125,6 +125,18 @@ final class Addressee {
                 || m.matches() && !person(m.group(1), false, registered, contacts).isEmpty();
     }
 
+    /** "내용은?"에 내용 대신 받는 사람을 바꾸거나 다시 불렀는지. "엄마한테 전화해"처럼 다른 사람이 나오는 내용은 그대로 둔다. */
+    static boolean redirects(String said, List<String> heard, Store.Recipient target,
+                             List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        if (forTalk(said, registered, contacts)) return true;
+        Addressee c = change(heard, registered, contacts);
+        if (c != null && (said.trim().matches("(?:받는\\s?사람|수신자|사람(?:을|를|좀)?\\s*(?:바꿔|바꾸|변경)).*")
+                || !c.to.isEmpty() && said.matches(".*(?:말고|아니고|아니라|바꿔|변경).*"))) return true;
+        List<Store.Recipient> to = find(heard, registered, contacts).to;
+        return !to.isEmpty() && (SpeechParser.COMMAND.matcher(heard.get(0)).find()
+                || to.size() == 1 && to.get(0).number.equals(target.number));
+    }
+
     static Addressee find(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
         String number = null;
         List<String> rest = new ArrayList<>();
@@ -185,7 +197,8 @@ final class Addressee {
             }
             first = false;
         }
-        if (to.isEmpty()) return new Addressee(to, unknown, false, heard, heard);
+        // 못 찾은 이름은 내용에서 뺀다. 이름을 다시 물어 그 내용을 다른 사람에게 보내게 된다.
+        if (to.isEmpty()) return new Addressee(to, unknown, false, unknown == null ? heard : rest, heard);
         return new Addressee(to, null, false, rest, heard);
     }
 
@@ -201,7 +214,7 @@ final class Addressee {
         return Collections.emptyList();
     }
 
-    private static final Pattern WHO = Pattern.compile("^(?:받는\\s?사람|수신자|상대)(?:을|를|은|만)?(?:\\s+(.*))?$");
+    private static final Pattern WHO = Pattern.compile("^(?:받는\\s?사람|수신자|상대)(?:을|를|은|만|좀)?(?:\\s+(.*))?$");
     private static final Pattern NOT_BUT = Pattern.compile("^.+?\\s*(?:말고|아니고|아니라|아니야|아니에요)[,\\s]\\s*(.+)$");
     private static final Pattern WRONG = Pattern.compile("^(?:사람|이름|받는\\s?사람|수신자|상대)(?:이|가|은|는)?\\s*(?:틀렸|틀려|잘못|아니).*$");
     private static final Pattern NOT_HIM = Pattern.compile("^(.{1,12}?)(?:이|가)?\\s*(?:아니야|아니에요|아니라고|아니라니까|아닌데)$");
@@ -221,7 +234,8 @@ final class Addressee {
         for (String h : heard) {
             if (h == null || h.trim().isEmpty()) continue;
             String t = h.trim().replaceAll("[.!?,]+$", "")
-                    .replaceFirst("^(?:아니(?:야|요|에요)?|아냐|잠깐만?)[,\\s]+", "");
+                    .replaceFirst("^(?:아니(?:야|요|에요)?|아냐|잠깐만?)[,\\s]+", "")
+                    .replaceFirst("^사람(?=(?:을|를|좀)?\\s*(?:바꿔|바꾸|변경))", "받는 사람");
             t = plainOrder(t, registered, contacts);
             boolean asked = false;
             boolean named = false;
@@ -410,9 +424,14 @@ final class Addressee {
         return d.substring(0, 3) + "-" + d.substring(3, d.length() - 4) + "-" + d.substring(d.length() - 4);
     }
 
+    /** 연락처에 없이 번호로만 부른 사람 */
+    static boolean isNumber(Store.Recipient r) {
+        return r.name.equals(r.number) || r.name.matches("01[0-9]-[0-9]{3,4}-[0-9]{4}");
+    }
+
     /** 번호로 부른 사람은 숫자를 하나씩 읽는다. */
     static String say(Store.Recipient r) {
-        return r.name.equals(r.number) || r.name.matches("01[0-9]-[0-9]{3,4}-[0-9]{4}") ? sayDigits(r.name) : r.name;
+        return isNumber(r) ? sayDigits(r.name) : r.name;
     }
 
     static String sayDigits(String s) {
