@@ -240,6 +240,70 @@ public class FlowTest {
         assertEquals(Arrays.asList("조금 늦어."), sent().getParts());
     }
 
+    @Test public void 키_오류의_원인을_구분한다() {
+        assertEquals("abc-123", ClaudeFormatter.cleanKey(" Bearer abc-\n1\u200b23\u00a0\""));
+        assertTrue(ClaudeFormatter.detail(new ClaudeFormatter.HttpException(401,
+                "{\"detail\":{\"data\":{\"reason\":\"expired\"}}}")).startsWith("만료된"));
+        assertTrue(ClaudeFormatter.detail(new ClaudeFormatter.HttpException(401,
+                "{\"detail\":\"Invalid API key\"}")).startsWith("서버에 없는"));
+        assertTrue(ClaudeFormatter.detail(new ClaudeFormatter.HttpException(403,
+                "{\"detail\":{\"code\":8016}}")).startsWith("이 네트워크"));
+    }
+
+    @Test public void 목록에_없는_사람이면_보내지_않는다() throws Exception {
+        claude(200, "{\"recipient\":\"철수\",\"text\":\"도착했어.\"}");
+        activity.startVoice();
+        hear("철수한테 나 방금 도착했다고 해 줘");
+        awaitProposal();
+        assertEquals("목록에 없는 사람이라 보내지 않았어요", state());
+        assertNull(sent());
+    }
+
+    @Test public void 클로드가_이름을_비우면_폰이_찾은_사람에게_보낸다() throws Exception {
+        claude(200, "{\"recipient\":\"\",\"text\":\"길이 막혀서 늦어.\"}");
+        activity.startVoice();
+        hear("김민수한테 길이 막혀서 늦어");
+        awaitProposal();
+        hear("보내");
+        assertEquals("01000000002", sent().getDestinationAddress());
+    }
+
+    @Test public void 이전_문자의_늦은_결과는_새_문자에_쓰지_않는다() throws Exception {
+        activity.startPhrase("도착했어");
+        wait(3100);
+        android.app.PendingIntent old = sent().getSentIntents().get(0);
+        wait(40_000);
+        activity.startPhrase("어디야?");
+        wait(3100);
+        assertEquals("보내는 중", state());
+        old.send(Activity.RESULT_OK);
+        wait(0);
+        assertEquals("보내는 중", state());
+        sent().getSentIntents().get(0).send(SmsManager.RESULT_ERROR_NO_SERVICE);
+        wait(0);
+        assertEquals("엄마에게 보내지 못했어요", state());
+    }
+
+    @Test public void 결과_안내_중에도_새로_시작할_수_있다() {
+        activity.startVoice();
+        hear("");
+        assertEquals("잘 못 들었어요. 보내지 않았어요", state());
+        activity.startVoice();
+        wait(5000);
+        assertEquals("듣고 있어요", state());
+    }
+
+    @Test public void 이상한_답은_인터넷_문제로_안내하지_않는다() throws Exception {
+        claude(200, "죄송하지만 할 수 없어요");
+        try {
+            ClaudeFormatter.format("k", Arrays.asList("a"), new ArrayList<>(), new ArrayList<>());
+            fail();
+        } catch (java.io.IOException e) {
+            assertTrue(ClaudeFormatter.detail(e).startsWith("연결은 됐지만"));
+            assertEquals("Claude의 답을 읽지 못해서", ClaudeFormatter.reason(e));
+        }
+    }
+
     @Test public void 등록한_문구는_클로드에_묻지_않는다() throws Exception {
         claude(200, "{\"recipient\":\"\",\"text\":\"x\"}");
         activity.startVoice();

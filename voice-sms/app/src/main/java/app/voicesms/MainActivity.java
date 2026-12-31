@@ -48,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
@@ -73,7 +74,10 @@ public class MainActivity extends Activity {
 
     /** 취소하거나 새로 시작할 때마다 바뀐다. 이전 흐름에서 늦게 온 콜백은 이 값이 달라 무시된다. */
     private int flow;
+    private boolean active;
     private boolean sending;
+    /** 전송마다 다른 번호. 이전 문자의 늦은 결과를 이번 결과로 착각하지 않게 한다. */
+    private int sendId;
     private int partsLeft;
     private boolean partFailed;
     private Store.Recipient target;
@@ -92,7 +96,7 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver sentReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-            if (!sending || i.getIntExtra("flow", -1) != flow) return;
+            if (!sending || i.getIntExtra("send", 0) != sendId) return;
             if (getResultCode() != RESULT_OK) partFailed = true;
             if (--partsLeft == 0) {
                 finishFlow(target.name + (partFailed ? "에게 보내지 못했어요" : "에게 보냈어요"));
@@ -106,9 +110,14 @@ public class MainActivity extends Activity {
         store = new Store(this);
         buildUi();
         tts = new TextToSpeech(this, status -> {
-            if (status != TextToSpeech.SUCCESS || tts == null) return;
+            if (isDestroyed()) return;
+            if (status != TextToSpeech.SUCCESS || tts == null) {
+                warnNoVoice();
+                return;
+            }
             int r = tts.setLanguage(Locale.KOREAN);
             ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED;
+            if (!ttsReady) warnNoVoice();
         });
         IntentFilter f = new IntentFilter(ACTION_SENT);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(sentReceiver, f, RECEIVER_NOT_EXPORTED);
@@ -120,6 +129,10 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         handleIntent(i);
+    }
+
+    private void warnNoVoice() {
+        toast("한국어 음성이 없어서 소리로 읽어 줄 수 없어요. 폰 설정의 '글자 읽어주기(TTS)'에서 한국어를 설치해 주세요.");
     }
 
     private void handleIntent(Intent i) {
@@ -160,7 +173,7 @@ public class MainActivity extends Activity {
 
     /** 문구 버튼: 읽어 주면서 3초를 센 뒤 보낸다. */
     void startPhrase(String phrase) {
-        if (busy() || !ready(() -> startPhrase(phrase), Manifest.permission.SEND_SMS)) return;
+        if (active || !ready(() -> startPhrase(phrase), Manifest.permission.SEND_SMS)) return;
         int f = begin(store.current(), phrase);
         sendButton.setVisibility(View.VISIBLE);
         speak(target.name + "에게. " + phrase, null);
@@ -179,7 +192,7 @@ public class MainActivity extends Activity {
 
     /** 말하기 버튼: 듣고, 읽어 주고, "보내"라는 대답을 들어야 보낸다. */
     void startVoice() {
-        if (busy() || !ready(this::startVoice,
+        if (active || !ready(this::startVoice,
                 Manifest.permission.SEND_SMS, Manifest.permission.RECORD_AUDIO)) return;
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             toast("이 폰에서 음성인식을 찾지 못했어요. 구글 앱이 켜져 있는지 확인해 주세요.");
@@ -219,6 +232,9 @@ public class MainActivity extends Activity {
             answered[0] = true;
             if (r == null) propose(f, local, problem[0] + " 들은 대로 읽을게요. ");
             else if (r.text.isEmpty()) finishFlow("무슨 말인지 몰라서 보내지 않았어요");
+            else if (r.recipient >= 0) propose(f, r, "");
+            else if (local.recipient >= 0) propose(f, new SpeechParser.Result(local.recipient, r.text), "");
+            else if (r.recipient == SpeechParser.Result.UNREGISTERED) finishFlow("목록에 없는 사람이라 보내지 않았어요");
             else propose(f, r, "");
         };
         main.postDelayed(() -> done.accept(null), CLAUDE_TIMEOUT_MS);
@@ -279,6 +295,9 @@ public class MainActivity extends Activity {
 
     private int begin(Store.Recipient to, String text) {
         flow++;
+        active = true;
+        // 이전 결과를 읽는 중이면 멈춘다. 그 소리를 새 문자로 들으면 안 된다.
+        if (ttsReady) tts.stop();
         target = to;
         message = text;
         panelTo.setText(to.name + "에게");
@@ -290,7 +309,7 @@ public class MainActivity extends Activity {
     }
 
     private void send() {
-        if (sending || !busy() || message.isEmpty()) return;
+        if (sending || !active || message.isEmpty()) return;
         int f = ++flow;
         sending = true;
         stopListening();
@@ -304,10 +323,11 @@ public class MainActivity extends Activity {
             ArrayList<String> parts = sms.divideMessage(message);
             partsLeft = parts.size();
             partFailed = false;
+            sendId = new Random().nextInt(Integer.MAX_VALUE - 1000) + 1;
             ArrayList<PendingIntent> sent = new ArrayList<>();
             for (int i = 0; i < parts.size(); i++) {
-                Intent done = new Intent(ACTION_SENT).setPackage(getPackageName()).putExtra("flow", f);
-                sent.add(PendingIntent.getBroadcast(this, i, done,
+                Intent done = new Intent(ACTION_SENT).setPackage(getPackageName()).putExtra("send", sendId);
+                sent.add(PendingIntent.getBroadcast(this, sendId + i, done,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
             }
             sms.sendMultipartTextMessage(target.number, null, parts, sent, null);
@@ -324,6 +344,7 @@ public class MainActivity extends Activity {
 
     private void finishFlow(String result) {
         int f = ++flow;
+        active = false;
         sending = false;
         stopListening();
         sendButton.setVisibility(View.GONE);
@@ -337,6 +358,7 @@ public class MainActivity extends Activity {
 
     private void cancelFlow() {
         flow++;
+        active = false;
         stopListening();
         if (ttsReady) tts.stop();
         hidePanel();
@@ -366,7 +388,9 @@ public class MainActivity extends Activity {
                 onDone(id);
             }
         });
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "u" + f);
+        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "u" + f) != TextToSpeech.SUCCESS && then != null) {
+            main.post(then);
+        }
     }
 
     /** 결과는 빈 목록일 수 있다(못 들음). */
@@ -708,7 +732,7 @@ public class MainActivity extends Activity {
                         + "말한 내용, 받는 사람 이름, 등록한 문구가 안뇽 GPT로 전송되고 크레딧이 쓰여요.")
                 .setView(box)
                 .setPositiveButton("저장", (d, w) -> {
-                    String k = input.getText().toString().trim();
+                    String k = ClaudeFormatter.cleanKey(input.getText().toString());
                     if (!k.isEmpty()) saveClaudeKey(label, k);
                 })
                 .setNegativeButton("닫기", null);
@@ -723,16 +747,28 @@ public class MainActivity extends Activity {
         if (key.isEmpty()) return;
         toast("Claude 연결을 확인하고 있어요");
         new Thread(() -> {
-            String result;
+            String failure = null;
             try {
                 ClaudeFormatter.format(key, Arrays.asList("지금 가고 있어"), new ArrayList<>(), new ArrayList<>());
-                result = "Claude에 연결됐어요";
             } catch (IOException | JSONException | RuntimeException e) {
                 Log.e("VoiceSms", "claude check failed", e);
-                result = ClaudeFormatter.reason(e) + " Claude를 쓸 수 없어요";
+                failure = ClaudeFormatter.detail(e);
             }
-            String text = result;
-            main.post(() -> toast(text));
+            String problem = failure;
+            main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (problem == null) {
+                    toast("Claude에 연결됐어요");
+                    return;
+                }
+                String hint = key.length() < 12 ? key.length() + "자"
+                        : key.substring(0, 4) + "…" + key.substring(key.length() - 4) + " (" + key.length() + "자)";
+                new AlertDialog.Builder(this)
+                        .setTitle("Claude를 쓸 수 없어요")
+                        .setMessage(problem + "\n\n넣은 키: " + hint)
+                        .setPositiveButton("확인", null)
+                        .show();
+            });
         }).start();
     }
 

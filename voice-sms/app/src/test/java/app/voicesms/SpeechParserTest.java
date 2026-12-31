@@ -34,6 +34,38 @@ public class SpeechParserTest {
         check(-1, "도착 못 했어", "도착 못 했어");
     }
 
+    @Test public void 뒤쪽_후보가_뜻을_바꾸지_못한다() {
+        check(-1, "20분 늦어", "20분 늦어", "10분 늦어");
+        check(-1, "도착 못 했어", "도착 못 했어", "도착했어");
+        check(-1, "도착했어요", "도착했어요", "도착했어");
+        check(0, "도착했어", "엄마한테 도자기 샀어", "도착했어");
+    }
+
+    @Test public void 상대에게_하는_부탁은_자르지_않는다() {
+        check(0, "사진 보내 줘", "엄마한테 사진 보내 줘");
+        check(0, "도착했어", "엄마한테 도착했어 보내 줘");
+        assertNull(SpeechParser.parse(Arrays.asList("엄마한테 문자 보내 줘"), NAMES, PHRASES));
+    }
+
+    @Test public void 다른_이름은_같은_사람으로_보지_않는다() {
+        SpeechParser.Result r = SpeechParser.parse(Arrays.asList("김민지한테 도착했어"), Arrays.asList("엄마", "김민수"), PHRASES);
+        assertEquals(-1, r.recipient);
+        r = SpeechParser.parse(Arrays.asList("민수한테 도착했어"), Arrays.asList("엄마", "김민수"), PHRASES);
+        assertEquals(1, r.recipient);
+        assertEquals("도착했어", r.text);
+    }
+
+    @Test public void 보내라는_말이_섞인_다른_대답은_승인이_아니다() {
+        for (String s : new String[] {"아빠한테 보내", "나중에 보내", "보내면 어떡해"}) {
+            assertEquals(s, UNKNOWN, SpeechParser.answer(Arrays.asList(s)));
+        }
+        assertEquals(UNKNOWN, SpeechParser.answer(Arrays.asList("아빠한테 보내", "보내")));
+        assertEquals(NO, SpeechParser.answer(Arrays.asList("보내면 안 되지")));
+        for (String s : new String[] {"보내", "응 보내 줘", "네, 보내 주세요", "지금 보내", "전송해 줘", "좋아요"}) {
+            assertEquals(s, YES, SpeechParser.answer(Arrays.asList(s)));
+        }
+    }
+
     @Test public void 받는_사람을_말에서_찾는다() {
         check(0, "도착했어", "엄마한테 도착했다고 문자 보내 줘");
         check(0, "도착했어", "엄마 도착했어");

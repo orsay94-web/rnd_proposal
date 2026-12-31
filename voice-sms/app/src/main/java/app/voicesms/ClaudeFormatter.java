@@ -12,6 +12,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 음성인식 후보를 Claude에게 보내 받는 사람과 문자 내용으로 정리한다. 전화번호는 보내지 않는다.
@@ -29,22 +31,64 @@ final class ClaudeFormatter {
             + "\"어\", \"음\" 같은 군말과 \"문자 보내 줘\" 같은 지시는 뺀다. \"늦는다고 해 줘\"처럼 전해 달라는 말은 "
             + "직접 하는 말(\"늦을 것 같아\")로 바꾼다. 말투를 지시하면 따르고, 없으면 사용자의 말투를 유지한다.\n"
             + "- 말하지 않은 사실, 인사, 이모티콘을 덧붙이지 않는다. 숫자, 시간, 장소, 부정 표현은 바꾸지 않는다.\n"
-            + "- recipient: 말에서 부른 사람과 맞는 recipients의 이름을 그대로 쓴다. 부르지 않았거나 확실하지 않으면 빈 문자열.\n"
+            + "- recipient: 말에서 부른 사람과 맞는 recipients의 이름을 그대로 쓴다. 목록에 없는 사람에게 보내 달라고 했으면 부른 이름을 그대로 쓴다. 받는 사람을 부르지 않았으면 빈 문자열.\n"
             + "- 뜻을 알 수 없으면 text를 빈 문자열로 둔다.\n"
             + "설명 없이 {\"recipient\":\"...\",\"text\":\"...\"} 형식의 JSON만 출력한다.";
 
     static final class HttpException extends IOException {
         final int status;
+        final String body;
 
-        HttpException(int status) {
-            super("HTTP " + status);
+        HttpException(int status, String body) {
+            super("HTTP " + status + " " + body);
             this.status = status;
+            this.body = body;
         }
     }
 
+    /** 연결은 됐지만 답을 쓸 수 없다. */
+    static final class BadAnswerException extends IOException {
+        BadAnswerException(String message) {
+            super(message);
+        }
+    }
+
+    private static boolean badAnswer(Exception e) {
+        return e instanceof BadAnswerException || e instanceof JSONException;
+    }
+
+    private static final Pattern REASON = Pattern.compile("\"reason\"\\s*:\\s*\"(\\w+)\"");
+
     private ClaudeFormatter() {}
 
+    /** 복사할 때 섞인 공백, 줄바꿈, 따옴표, 보이지 않는 글자와 앞의 "Bearer"를 뺀다. */
+    static String cleanKey(String pasted) {
+        return pasted.replaceFirst("(?i)^\\W*bearer\\s+", "").replaceAll("[^\\x21-\\x7E]|[\"'`]", "");
+    }
+
+    /** 키를 저장할 때 보여 줄 자세한 원인. 문서의 401, 403 설명을 따른다. */
+    static String detail(Exception e) {
+        if (badAnswer(e)) return "연결은 됐지만 서버가 예상과 다른 답을 보냈어요. (" + e.getMessage() + ")";
+        if (!(e instanceof HttpException)) return "인터넷 연결을 확인해 주세요.";
+        HttpException h = (HttpException) e;
+        Matcher m = REASON.matcher(h.body);
+        switch (m.find() ? m.group(1) : "") {
+            case "revoked": return "삭제된 키예요. 새 키를 만들어 주세요.";
+            case "disabled": return "꺼져 있는 키예요. API Gateway 화면에서 다시 켜 주세요.";
+            case "admin_disabled": return "학교 관리자가 끈 키예요. 관리자에게 문의하거나 새 키를 만들어 주세요.";
+            case "auto_disabled": return "오래 쓰지 않아 자동으로 꺼진 키예요. 새 키를 만들어 주세요.";
+            case "held": return "학교에서 검토 중인 키예요. 관리자에게 문의해 주세요.";
+            case "rejected": return "검토에서 거절된 키예요. 새 키를 만들어 주세요.";
+            case "expired": return "만료된 키예요. 재발급하거나 새 키를 만들어 주세요.";
+            default:
+        }
+        if (h.status == 401) return "서버에 없는 키예요. 키 전체를 다시 복사해 주세요.";
+        if (h.body.contains("8016")) return "이 네트워크에서는 쓸 수 없는 키예요. 와이파이나 LTE로 바꿔 보세요.";
+        return "서버 응답: " + h.getMessage().substring(0, Math.min(200, h.getMessage().length()));
+    }
+
     static String reason(Exception e) {
+        if (badAnswer(e)) return "Claude의 답을 읽지 못해서";
         int status = e instanceof HttpException ? ((HttpException) e).status : 0;
         switch (status) {
             case 0: return "연결이 안 돼서";
@@ -81,7 +125,10 @@ final class ClaudeFormatter {
             c.setRequestProperty("anthropic-version", "2023-06-01");
             c.getOutputStream().write(body.toString().getBytes(StandardCharsets.UTF_8));
             int status = c.getResponseCode();
-            if (status != 200) throw new HttpException(status);
+            if (status != 200) {
+                InputStream err = c.getErrorStream();
+                throw new HttpException(status, err == null ? "" : read(err));
+            }
             return parse(new JSONObject(read(c.getInputStream())), names);
         } finally {
             c.disconnect();
@@ -104,7 +151,7 @@ final class ClaudeFormatter {
         if (schemaFormat) output.put("format", new JSONObject().put("type", "json_schema").put("schema", schema));
         return new JSONObject()
                 .put("model", MODEL)
-                .put("max_tokens", 4000)
+                .put("max_tokens", 1500)
                 .put("system", SYSTEM)
                 .put("output_config", output)
                 .put("messages", new JSONArray().put(new JSONObject()
@@ -113,7 +160,7 @@ final class ClaudeFormatter {
 
     static SpeechParser.Result parse(JSONObject response, List<String> names) throws IOException, JSONException {
         String stop = response.optString("stop_reason");
-        if (!"end_turn".equals(stop)) throw new IOException("stop_reason " + stop);
+        if (!"end_turn".equals(stop)) throw new BadAnswerException("stop_reason " + stop);
         JSONArray content = response.getJSONArray("content");
         String json = null;
         for (int i = 0; i < content.length(); i++) {
@@ -122,9 +169,12 @@ final class ClaudeFormatter {
         }
         int from = json == null ? -1 : json.indexOf('{');
         int to = json == null ? -1 : json.lastIndexOf('}');
-        if (from < 0 || to < from) throw new IOException("no json");
+        if (from < 0 || to < from) throw new BadAnswerException("no json");
         JSONObject out = new JSONObject(json.substring(from, to + 1));
-        return new SpeechParser.Result(names.indexOf(out.getString("recipient").trim()), out.getString("text").trim());
+        String name = out.getString("recipient").trim();
+        int who = names.indexOf(name);
+        if (who < 0 && !name.isEmpty()) who = SpeechParser.Result.UNREGISTERED;
+        return new SpeechParser.Result(who, out.getString("text").trim());
     }
 
     private static JSONArray array(Collection<String> c) {
