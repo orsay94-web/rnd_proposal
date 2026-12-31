@@ -61,6 +61,7 @@ import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
     static final int COUNTDOWN_SECONDS = 3;
+    private static final String CANCEL = "(?:취소|그만)(?:해|할래|해 ?줘|해 ?주세요)?[.!]?";
     private static final long UNLOCK_WAIT_MS = 60_000;
     private static final int MAX_CHOICES = 4;
     private static final long SEND_TIMEOUT_MS = 30_000;
@@ -247,7 +248,20 @@ public class MainActivity extends Activity {
         panelHeard.setText("");
         showPicker(true);
         showPartial = true;
-        listen(f, "듣고 있어요", heard -> {
+        listen(f, "듣고 있어요", said -> {
+            if (said.isEmpty()) {
+                finishFlow("잘 못 들었어요. 보내지 않았어요");
+                return;
+            }
+            if (said.get(0).trim().matches(CANCEL)) {
+                finishFlow("취소했어요");
+                return;
+            }
+            List<String> heard = Addressee.inOrder(said, store.recipients, contacts());
+            if (Addressee.onlyOrder(heard)) {
+                askWho(f, null, () -> askContent(f));
+                return;
+            }
             // "막내둥이"처럼 받는 사람만 말했거나 "받는 사람 바꿔 줘"라고 한 경우
             Addressee c = Addressee.change(heard, store.recipients, contacts());
             if (c != null && !c.to.isEmpty()) {
@@ -300,7 +314,7 @@ public class MainActivity extends Activity {
             listen(f, "듣고 있어요", heard -> {
                 SpeechParser.Result r = SpeechParser.parse(heard, new ArrayList<>(), store.phrases);
                 if (r == null) finishFlow("잘 못 들었어요. 보내지 않았어요");
-                else if (r.text.matches("취소(?:해|해 ?줘)?[.!]?")) finishFlow("취소했어요");
+                else if (r.text.matches(CANCEL)) finishFlow("취소했어요");
                 else arrange(f, heard, r, to, null);
             });
         });
@@ -893,6 +907,7 @@ public class MainActivity extends Activity {
         panelTo = label("", 24, ACCENT);
         panelText = label("", 38, TEXT);
         panelText.setMaxLines(6);
+        panelText.setId(R.id.message);
         panelState = label("", 22, MUTED);
         panelState.setId(R.id.state);
         panelState.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);

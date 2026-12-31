@@ -45,15 +45,55 @@ final class Addressee {
     private static final String TALK = "(?:카\\s?톡|까\\s?톡|카카오\\s?톡)";
     private static final Pattern TALK_LAST = Pattern.compile(
             "^(.*?)\\s*" + TALK + "\\s*(?:으로|로|을|를|좀|하나)?\\s*(?:답장)?\\s*((?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?[.!]?)$");
+    private static final Pattern TALK_ONLY = Pattern.compile("^(\\S{2,12}?)(?:한테|에게|께)?\\s+" + TALK + "[.!]?$");
     private static final Pattern TALK_FIRST = Pattern.compile("^(.{1,12}?(?:한테|에게|께)\\s*)?" + TALK + "(?:으로|로)\\s+(.+)$");
     private static final Pattern QUOTED = Pattern.compile("^(\\S+)\\s+(.+[라다냐자]고\\s*(?:문자|메시지|메세지).*)$");
     private static final Pattern NAME_ONLY = Pattern.compile("^(.{1,12}?)\\s+((?:문자|메시지|메세지)\\s*(?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?[.!]?)$");
+
+    private static final String MSG = "(?:문자|메시지|메세지)(?:로|를|좀)?";
+    private static final String GIVE = "(?:보내|전해)\\s*(?:줘요|줘|주세요|줄래)";
+    private static final String TO = "(?:한테|에게|께)";
+    private static final Pattern ORDER_FIRST = Pattern.compile("^" + MSG + "\\s*" + GIVE + "[,.]?\\s+(.+)$");
+    private static final Pattern MSG_FIRST = Pattern.compile("^" + MSG + "\\s+(.{1,12}?" + TO + "\\s.*(?:보내|전해)\\s*(?:줘요|줘|주세요|줄래)?[.!]?)$");
+    private static final Pattern ORDER_MIDDLE = Pattern.compile(
+            "^(.{1,12}?" + TO + ")\\s*(?:" + MSG + ")?\\s*" + GIVE + "[,.]?\\s+(.+[라다냐자]고)[.!]?$");
+    private static final Pattern RATHER = Pattern.compile("^(.{1,12}?)\\s*(?:말고|아니고|아니라)\\s+(.+)$");
+    private static final Pattern QUOTED_TO = Pattern.compile(
+            "^(\\S+(?:\\s+(?:씨|님))?)\\s+(.+[라다냐자]고\\s*(?:" + MSG + "\\s*)?(?:보내|전해)\\s*(?:줘요|줘|주세요|줄래)?[.!]?)$");
+    private static final Pattern ORDER_ONLY = Pattern.compile(
+            "^(?:" + MSG + "\\s*(?:보내|전해)?|보내|전해)\\s*(?:줘요|줘|주세요|줄래|기)?[.!]?$");
+
+    /** 말의 순서를 "누구한테 무엇이라고 보내 줘"로 맞춘다. "콩콩이 말고 막내둥이한테"에서는 앞사람을 뺀다. */
+    static List<String> inOrder(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        List<String> out = new ArrayList<>();
+        for (String h : heard) {
+            if (h == null) continue;
+            String t = h.trim();
+            Matcher m = ORDER_FIRST.matcher(t);
+            if (m.matches()) t = m.group(1).matches(".*[라다냐자]고[.!]?") ? m.group(1) + " 보내 줘" : m.group(1);
+            m = MSG_FIRST.matcher(t);
+            if (m.matches()) t = m.group(1);
+            m = RATHER.matcher(t);
+            if (m.matches() && !person(m.group(1), false, registered, contacts).isEmpty()) t = m.group(2);
+            m = ORDER_MIDDLE.matcher(t);
+            if (m.matches()) t = m.group(1) + " " + m.group(2) + " 보내 줘";
+            out.add(t);
+        }
+        return out;
+    }
+
+    /** "문자 보내 줘"처럼 받는 사람도 내용도 없는 말. */
+    static boolean onlyOrder(List<String> heard) {
+        return !heard.isEmpty() && ORDER_ONLY.matcher(heard.get(0)).matches();
+    }
 
     /** 카카오톡으로 보내 달라는 말이면 "카톡"을 뺀 말, 아니면 null. "카톡 봤어?" 같은 내용은 해당하지 않는다. */
     static String withoutTalk(String heard) {
         String h = heard.trim();
         Matcher last = TALK_LAST.matcher(h);
         if (last.matches()) return (last.group(1) + " 문자 " + last.group(2)).trim();
+        Matcher only = TALK_ONLY.matcher(h);
+        if (only.matches()) return only.group(1) + " 문자 보내 줘";
         Matcher first = TALK_FIRST.matcher(h);
         return first.matches() ? (first.group(1) == null ? "" : first.group(1)) + first.group(2) : null;
     }
@@ -120,6 +160,16 @@ final class Addressee {
                 // "엄마 문자 보내 줘"처럼 조사 없이 부르면 이름이 똑같을 때만 받는 사람으로 본다.
                 Matcher only = NAME_ONLY.matcher(h.trim());
                 if (to.isEmpty() && only.matches()) to = named(only.group(1), registered, contacts);
+                Matcher quoted = QUOTED_TO.matcher(h.trim());
+                if (quoted.matches()) {
+                    List<Store.Recipient> p = named(quoted.group(1).replaceFirst("\\s*(?:씨|님)$", ""), registered, contacts);
+                    if (to.isEmpty()) to = p;
+                    if (!p.isEmpty() && p.equals(to)) {
+                        rest.add(quoted.group(2));
+                        first = false;
+                        continue;
+                    }
+                }
                 int space = h.trim().indexOf(' ');
                 List<Store.Recipient> called = space < 0 || only.matches() ? Collections.emptyList()
                         : nickname(h.trim().substring(0, space), registered);
@@ -146,11 +196,14 @@ final class Addressee {
     }
 
     private static final Pattern WHO = Pattern.compile("^(?:받는\\s?사람|수신자|상대)(?:을|를|은|만)?(?:\\s+(.*))?$");
-    private static final Pattern NOT_BUT = Pattern.compile("^.+?\\s*말고\\s*(.+)$");
+    private static final Pattern NOT_BUT = Pattern.compile("^.+?\\s*(?:말고|아니고|아니라|아니야|아니에요)[,\\s]\\s*(.+)$");
+    private static final Pattern WRONG = Pattern.compile("^(?:사람|이름|받는\\s?사람|수신자|상대)(?:이|가|은|는)?\\s*(?:틀렸|틀려|잘못|아니).*$");
+    private static final Pattern NOT_HIM = Pattern.compile("^(.{1,12}?)(?:이|가)?\\s*(?:아니야|아니에요|아니라고|아니라니까|아닌데)$");
+    private static final Pattern BY = Pattern.compile("^(.{1,12}?)(?:으로|로)\\s*(?:(?:보내|전해|해)\\s*(?:줘요|줘|주세요|줄래|라)?)?$");
     private static final Pattern CHANGE = Pattern.compile("^(.*?)\\s*(?:으로|로|한테|에게|께)?\\s*(?:바꿔|바꾸|변경|고쳐)"
             + "\\s*(?:해\\s?줘|해\\s?주세요|줘|줘요|주세요|줄래|해)?$");
     private static final Pattern ONLY_TO = Pattern.compile("^(.{1,12}?)\\s*(?:한테|에게|께)\\s*(?:문자|메시지|메세지)?"
-            + "\\s*(?:(?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?|로|요|야)?$");
+            + "\\s*(?:(?:보내|전해)\\s*(?:줘|줘요|주세요|줄래|라|라고|라니까|달라고)?|로|요|야|라고|라니까)?$");
 
     /**
      * 받는 사람만 말했거나 바꿔 달라는 말이면 그 사람, 아니면 null.
@@ -165,7 +218,12 @@ final class Addressee {
                     .replaceFirst("^(?:아니(?:야|요|에요)?|아냐|잠깐만?)[,\\s]+", "");
             boolean asked = false;
             boolean named = false;
-            Matcher m = WHO.matcher(t);
+            if (t.matches("(?:내용|문구).*")) return null;
+            Matcher m = NOT_HIM.matcher(t);
+            if (WRONG.matcher(t).matches() || m.matches() && !person(m.group(1), false, registered, contacts).isEmpty()) {
+                return new Addressee(Collections.emptyList(), null, false, heard, heard);
+            }
+            m = WHO.matcher(t);
             if (m.matches()) {
                 asked = true;
                 t = m.group(1) == null ? "" : m.group(1);
@@ -185,8 +243,10 @@ final class Addressee {
                 named = true;
                 t = m.group(1);
             }
-            List<Store.Recipient> to = t.isEmpty() ? Collections.emptyList()
-                    : person(t, asked || named, registered, contacts);
+            m = BY.matcher(t);
+            List<Store.Recipient> to = !asked && !named && m.matches()
+                    ? person(m.group(1), false, registered, contacts) : Collections.emptyList();
+            if (to.isEmpty() && !t.isEmpty()) to = person(t, asked || named, registered, contacts);
             if (!to.isEmpty()) return new Addressee(to, null, false, heard, heard);
             if (asked && missing == null) missing = new Addressee(to, t.isEmpty() ? null : t, false, heard, heard);
             // 가장 유력한 말이 승인이나 거절이면 다른 후보에서 이름을 찾지 않는다.
@@ -204,15 +264,27 @@ final class Addressee {
         if (a != null && !a.to.isEmpty()) return a.to;
         for (String h : heard) {
             if (h == null || SpeechParser.answer(Collections.singletonList(h)) != SpeechParser.Answer.UNKNOWN) continue;
-            List<Store.Recipient> to = person(h.trim().replaceAll("(?:이?요|이?야|이?에요)?[.!?]*$", ""),
-                    true, registered, contacts);
+            List<Store.Recipient> to = person(h.trim().replaceAll("[.!?]+$", ""), true, registered, contacts);
             if (!to.isEmpty()) return to;
         }
         return Collections.emptyList();
     }
 
+    /** 이름 뒤에 붙은 "요", "이라고" 같은 말은 떼고도 찾아본다. */
     private static List<Store.Recipient> person(String said, boolean similar,
                                                 List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        List<Store.Recipient> to = findPerson(said, similar, registered, contacts);
+        for (String end : new String[] {"(?:라고|라니까|요|야|예요|에요)$", "(?:이라고|이라니까|이요|이야|이에요|씨|님)$"}) {
+            String shorter = said.trim().replaceFirst(end, "").trim();
+            if (to.isEmpty() && shorter.length() >= 2 && !shorter.equals(said.trim())) {
+                to = findPerson(shorter, similar, registered, contacts);
+            }
+        }
+        return to;
+    }
+
+    private static List<Store.Recipient> findPerson(String said, boolean similar,
+                                                    List<Store.Recipient> registered, List<Store.Recipient> contacts) {
         Matcher m = NUMBER.matcher(said.trim());
         if (m.matches()) {
             String number = digits(m.group(1));

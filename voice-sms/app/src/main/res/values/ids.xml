@@ -6,4 +6,5 @@
     <item name="cancel" type="id" />
     <item name="listen_on_open" type="id" />
     <item name="picker" type="id" />
+    <item name="message" type="id" />
 </resources>

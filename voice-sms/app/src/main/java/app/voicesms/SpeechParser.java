@@ -43,7 +43,7 @@ final class SpeechParser {
     private static final String OK = "(?:응|네|예|그래요?|맞아요?|좋아요?|오케이|ok)";
     /** 대답 전체가 승인일 때만 맞는다. "아빠한테 보내", "나중에 보내"는 승인이 아니다. */
     private static final Pattern YES = Pattern.compile("^(?:" + OK + "+|(?:" + OK
-            + "|지금|바로|빨리|그냥|이제|문자)*(?:(?:보내|전송)해?(?:줘요?|주세요|요|라|줄래)?)+)$");
+            + "|어|됐어|지금|바로|빨리|그냥|이제|문자)*(?:(?:보내|전송)해?(?:줘요?|주세요|요|라고?|줄래|기)?)+)$");
 
     private SpeechParser() {}
 
@@ -108,6 +108,8 @@ final class SpeechParser {
         for (String h : heard) {
             if (h == null) continue;
             String t = strip(h);
+            // "내용이 틀렸어", "내용 바꿔 줘"는 그만두라는 말이 아니라 다시 받아 적으라는 말이다.
+            if (t.matches("(?:내용|문구)(?:이|을|은)?(?:틀렸|잘못|아니|바꿔|바꾸|변경|고쳐|다시).*")) return Answer.RETRY;
             if (NO.matcher(t).find()) return Answer.NO;
             if (t.contains("다시")) retry = true;
             else if (YES.matcher(t).find()) yes = true;

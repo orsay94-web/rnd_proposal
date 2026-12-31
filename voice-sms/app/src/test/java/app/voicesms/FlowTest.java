@@ -138,7 +138,10 @@ public class FlowTest {
         StringBuilder out = new StringBuilder();
         ArrayList<View> all = new ArrayList<>();
         activity.getWindow().getDecorView().findViewsWithText(all, "에게", View.FIND_VIEWS_WITH_TEXT);
-        for (View v : all) if (v.isShown()) out.append(((TextView) v).getText());
+        for (View v : all) {
+            String t = ((TextView) v).getText().toString();
+            if (v.isShown() && !t.startsWith("들은 말")) out.append(t);
+        }
         return out.toString();
     }
 
@@ -661,5 +664,121 @@ public class FlowTest {
         assertEquals("엄마에게", shown());
         hear("보내");
         assertEquals("약속 세 시로 바꿔 줘", sent().getParts().get(0));
+    }
+
+    private void scenario(String[][] cases, String before) {
+        Store st = new Store(app);
+        st.recipients.clear();
+        st.recipients.add(new Store.Recipient("콩콩이", "01000000003"));
+        st.recipients.add(new Store.Recipient("막내둥이", "01000000004"));
+        st.selected = 0;
+        st.save();
+        controller.pause().stop().destroy();
+        StringBuilder wrong = new StringBuilder();
+        for (String[] c : cases) {
+            controller = Robolectric.buildActivity(MainActivity.class, new Intent("test")).setup();
+            activity = controller.get();
+            Object earlier = sent();
+            activity.startVoice();
+            if (before != null) hear(before);
+            hear(c[0]);
+            boolean sent = sent() != earlier;
+            boolean asksWho = shown().equals("누구에게 보낼까요?");
+            String text = ((TextView) activity.findViewById(R.id.message)).getText().toString();
+            String got = sent ? "보냄" : asksWho ? "누구" : state().equals("취소했어요") ? "취소"
+                    : state().startsWith("보내지") || state().contains("않았어요") ? "안 보냄"
+                    : shown() + " " + (state().equals("뭐라고 보낼까요?") ? "?" : state().equals("보낼까요?") ? text : state());
+            if (!got.equals(c[1])) wrong.append(c[0]).append("  =>  ").append(got).append("  (").append(c[1]).append(")\n");
+            controller.pause().stop().destroy();
+        }
+        assertEquals("", wrong.toString());
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent("test")).setup();
+        activity = controller.get();
+    }
+
+    @Test public void 시나리오_처음에_하는_말() {
+        scenario(new String[][] {
+                {"막내둥이한테 도착했다고 보내 줘", "막내둥이에게 도착했어"},
+                {"막내둥이 도착했다고 문자 보내 줘", "막내둥이에게 도착했어"},
+                {"막내둥이 한테 나 지금 출발해", "막내둥이에게 지금 출발해"},
+                {"막내 등이한테 도착했어", "막내둥이에게 도착했어"},
+                {"막내한테 도착했어", "막내둥이에게 도착했어"},
+                {"막내둥이에게 보내 줘 지금 출발한다고", "막내둥이에게 지금 출발해"},
+                {"문자 보내 줘 막내둥이한테 도착했다고", "막내둥이에게 도착했어"},
+                {"문자 막내둥이한테 도착했다고 보내 줘", "막내둥이에게 도착했어"},
+                {"콩콩이 말고 막내둥이한테 도착했다고 보내 줘", "막내둥이에게 도착했어"},
+                {"콩콩이 말고 막내둥이", "막내둥이에게 ?"},
+                {"막내둥이", "막내둥이에게 ?"},
+                {"막내둥이요", "막내둥이에게 ?"},
+                {"막내둥이한테 문자", "막내둥이에게 ?"},
+                {"막내둥이 문자 보내 줘", "막내둥이에게 ?"},
+                {"수신자 막내둥이로 변경", "막내둥이에게 ?"},
+                {"문자 보내 줘", "누구"},
+                {"보내 줘", "누구"},
+                {"수신자 변경", "누구"},
+                {"받는 사람 바꿔 줘", "누구"},
+                {"박영희 도착했다고 보내 줘", "박영희에게 도착했어"},
+                {"박영희 씨 도착했다고 보내 줘", "박영희에게 도착했어"},
+                {"박영희님께 도착했다고 보내 줘", "박영희에게 도착했어"},
+                {"영희한테 도착했어", "박영희에게 도착했어"},
+                {"철호한테 도착했어", "누구"},
+                {"삼촌한테 도착했다고 보내 줘", "안 보냄"},
+                {"공일공 일이삼사 오육칠팔로 이따 갈게", "010-1234-5678에게 이따 갈게"},
+                {"010-1234-5678 도착했어", "010-1234-5678에게 도착했어"},
+                {"막내둥이 카톡 보내줘", "막내둥이에게 카톡 ?"},
+                {"막내둥이 카톡", "막내둥이에게 카톡 ?"},
+                {"막내둥이한테 카톡으로 도착했다고 보내줘", "막내둥이에게 카톡 도착했어"},
+                {"취소", "취소"},
+                {"그만", "취소"},
+                // 내용일 뿐인 말은 고른 사람에게 그대로 간다.
+                {"도착했어", "콩콩이에게 도착했어"},
+                {"사진 보내 줘", "콩콩이에게 사진 보내 줘"},
+                {"문자 왔어", "콩콩이에게 문자 왔어"},
+                {"오늘 말고 내일 보자", "콩콩이에게 오늘 말고 내일 보자"},
+                {"카톡 봤어?", "콩콩이에게 카톡 봤어?"},
+                {"엄마한테 전화 왔었어", "콩콩이에게 엄마한테 전화 왔었어"}}, null);
+    }
+
+    @Test public void 시나리오_보낼까요에_하는_말() {
+        ArrayList<String[]> cases = new ArrayList<>();
+        for (String h : new String[] {"보내", "보내 줘", "응", "어 보내", "그래", "네 보내 주세요", "보내라", "응 맞아 보내", "전송",
+                "보내기", "보내라고", "오케이", "됐어 보내", "지금 바로 보내"}) cases.add(new String[] {h, "보냄"});
+        for (String h : new String[] {"막내둥이", "막내둥이요", "아니 막내둥이", "막내둥이라고", "막내둥이로", "막내둥이로 보내 줘", "막내둥이로 해 줘",
+                "막내둥이로 바꿔", "망내둥이로 바꿔 줘", "막내둥이한테 보내 줘", "막내둥이한테 보내라고", "콩콩이 말고 막내둥이", "콩콩이 말고 막내둥이한테",
+                "콩콩이 아니고 막내둥이", "콩콩이 아니야 막내둥이야", "받는 사람을 막내둥이로 바꿔 줘", "수신자 막내둥이로 변경해 줘"}) {
+            cases.add(new String[] {h, "막내둥이에게 이따 갈게"});
+        }
+        cases.add(new String[] {"박영희로 바꿔 줘", "박영희에게 이따 갈게"});
+        cases.add(new String[] {"공일공 일이삼사 오육칠팔로 바꿔 줘", "010-1234-5678에게 이따 갈게"});
+        for (String h : new String[] {"수신자 변경", "수신자 변경해 줘", "받는 사람 바꿔 줘", "사람이 틀렸어", "콩콩이 아니야", "삼촌으로 바꿔 줘"}) {
+            cases.add(new String[] {h, "누구"});
+        }
+        for (String h : new String[] {"취소", "취소해 줘", "아니", "아니야", "하지 마", "보내지 마", "막내둥이한테 보내지 마", "그만", "안 보내"}) {
+            cases.add(new String[] {h, "취소"});
+        }
+        for (String h : new String[] {"다시", "다시 말할게", "내용 바꿔 줘", "내용이 틀렸어"}) {
+            cases.add(new String[] {h, "콩콩이에게 잠시만요"});
+        }
+        // 뜻이 분명하지 않으면 보내지 않고 다시 묻는다.
+        for (String h : new String[] {"어", "됐어", "이대로 보내", "나중에 보내", "뭐라고"}) {
+            cases.add(new String[] {h, "콩콩이에게 이따 갈게"});
+        }
+        scenario(cases.toArray(new String[0][]), "이따 갈게");
+    }
+
+    @Test public void 시나리오_클로드를_켜고_사람을_바꿔_보낸다() throws Exception {
+        claude(200, "{\"recipient\":\"김민수\",\"text\":\"길이 막혀서 늦을 것 같아.\"}");
+        activity.startVoice();
+        hear("엄마 말고 김민수한테 길이 막혀서 늦는다고 보내 줘");
+        awaitProposal();
+        assertFalse(server.takeRequest().getBody().readUtf8().contains("말고"));
+        assertEquals("김민수에게", shown());
+        hear("엄마로 바꿔 줘");
+        assertEquals("엄마에게", shown());
+        assertNull(sent());
+        hear("보내");
+        assertEquals("01000000001", sent().getDestinationAddress());
+        assertEquals("길이 막혀서 늦을 것 같아.", sent().getParts().get(0));
+        assertEquals("내용을 두 번 묻지 않는다", 1, server.getRequestCount());
     }
 }
