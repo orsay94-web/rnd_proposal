@@ -37,5 +37,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <!-- 측면 버튼 두 번 누르기처럼 "앱 열기"만 되는 곳에서 고르는 아이콘. 열자마자 듣는다. -->
+        <activity-alias
+            android:name=".TalkNow"
+            android:exported="true"
+            android:icon="@mipmap/ic_talk"
+            android:label="@string/talk_now"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
     </application>
 </manifest>

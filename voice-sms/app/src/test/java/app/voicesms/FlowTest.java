@@ -335,6 +335,22 @@ public class FlowTest {
         assertNull(sent());
     }
 
+    @Test public void 바로_말하기_아이콘은_듣기를_시작한다() {
+        Intent open = new Intent(Intent.ACTION_MAIN).setClassName(app, "app.voicesms.MainActivity");
+        controller.newIntent(open);
+        wait(100);
+        assertEquals("", state());
+        Intent talk = new Intent(Intent.ACTION_MAIN).setClassName(app, "app.voicesms.TalkNow");
+        controller.newIntent(new Intent(talk).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY));
+        wait(100);
+        assertEquals("", state());
+        controller.newIntent(talk);
+        wait(100);
+        assertEquals("듣고 있어요", state());
+        wait(60_000);
+        assertNull(sent());
+    }
+
     @Test public void 핸들_버튼은_듣기만_시작한다() {
         controller.newIntent(new Intent(Intent.ACTION_VOICE_COMMAND));
         wait(100);

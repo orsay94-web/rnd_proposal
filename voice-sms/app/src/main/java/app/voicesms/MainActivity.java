@@ -137,8 +137,13 @@ public class MainActivity extends Activity {
 
     private void handleIntent(Intent i) {
         // onPause/onResume 전환이 끝난 뒤에 시작한다.
+        // 최근 앱 목록에서 다시 연 것은 말하려고 부른 것이 아니다.
+        if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         String a = i.getAction();
-        if (Intent.ACTION_VOICE_COMMAND.equals(a) || Intent.ACTION_ASSIST.equals(a)) main.post(this::startVoice);
+        boolean talkNow = i.getComponent() != null && i.getComponent().getClassName().endsWith(".TalkNow");
+        if (talkNow || Intent.ACTION_VOICE_COMMAND.equals(a) || Intent.ACTION_ASSIST.equals(a)) {
+            main.post(this::startVoice);
+        }
     }
 
     @Override
