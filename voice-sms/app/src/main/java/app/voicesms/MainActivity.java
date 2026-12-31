@@ -213,23 +213,30 @@ public class MainActivity extends Activity {
         List<String> names = store.names();
         List<String> phrases = new ArrayList<>(store.phrases);
         boolean[] answered = {false};
+        String[] problem = {"Claude 응답이 늦어서"};
         Consumer<SpeechParser.Result> done = r -> {
             if (answered[0] || f != flow) return;
             answered[0] = true;
-            if (r == null) propose(f, local, "Claude 연결이 안 돼서 들은 대로 읽을게요. ");
+            if (r == null) propose(f, local, problem[0] + " 들은 대로 읽을게요. ");
             else if (r.text.isEmpty()) finishFlow("무슨 말인지 몰라서 보내지 않았어요");
             else propose(f, r, "");
         };
         main.postDelayed(() -> done.accept(null), CLAUDE_TIMEOUT_MS);
         new Thread(() -> {
             SpeechParser.Result r = null;
+            String why = problem[0];
             try {
                 r = ClaudeFormatter.format(key, heard, names, phrases);
             } catch (IOException | JSONException | RuntimeException e) {
                 Log.e("VoiceSms", "claude failed", e);
+                why = ClaudeFormatter.reason(e);
             }
             SpeechParser.Result result = r;
-            main.post(() -> done.accept(result));
+            String reason = why;
+            main.post(() -> {
+                problem[0] = reason;
+                done.accept(result);
+            });
         }).start();
     }
 
@@ -504,6 +511,7 @@ public class MainActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, 0, 0, dp(10));
         top.addView(label("받는 사람", 16, MUTED), new LinearLayout.LayoutParams(0, -2, 1));
         TextView claude = button("", 16, CARD, ACCENT);
         claude.setMinHeight(dp(48));
@@ -690,14 +698,14 @@ public class MainActivity extends Activity {
     private void editClaudeKey(TextView label) {
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        input.setHint(store.claudeKey.isEmpty() ? "sk-ant-..." : "저장된 키가 있어요");
+        input.setHint(store.claudeKey.isEmpty() ? "안뇽 GPT에서 만든 API 키" : "저장된 키가 있어요");
         FrameLayout box = new FrameLayout(this);
         box.setPadding(dp(20), dp(8), dp(20), 0);
         box.addView(input);
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle("Claude로 정리하기")
-                .setMessage("Claude API 키를 넣으면 말한 내용을 Claude가 문자로 다듬어요. "
-                        + "말한 내용, 받는 사람 이름, 등록한 문구가 Anthropic으로 전송되고 쓴 만큼 요금이 나와요.")
+                .setMessage("안뇽 GPT의 API 키를 넣으면 말한 내용을 Claude가 문자로 다듬어요. "
+                        + "말한 내용, 받는 사람 이름, 등록한 문구가 안뇽 GPT로 전송되고 크레딧이 쓰여요.")
                 .setView(box)
                 .setPositiveButton("저장", (d, w) -> {
                     String k = input.getText().toString().trim();
@@ -712,6 +720,20 @@ public class MainActivity extends Activity {
         store.claudeKey = key;
         store.save();
         label.setText(key.isEmpty() ? "Claude 꺼짐" : "Claude 켜짐");
+        if (key.isEmpty()) return;
+        toast("Claude 연결을 확인하고 있어요");
+        new Thread(() -> {
+            String result;
+            try {
+                ClaudeFormatter.format(key, Arrays.asList("지금 가고 있어"), new ArrayList<>(), new ArrayList<>());
+                result = "Claude에 연결됐어요";
+            } catch (IOException | JSONException | RuntimeException e) {
+                Log.e("VoiceSms", "claude check failed", e);
+                result = ClaudeFormatter.reason(e) + " Claude를 쓸 수 없어요";
+            }
+            String text = result;
+            main.post(() -> toast(text));
+        }).start();
     }
 
     private void applyScreenOn() {

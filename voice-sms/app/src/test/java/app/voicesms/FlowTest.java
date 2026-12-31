@@ -207,7 +207,7 @@ public class FlowTest {
         RecordedRequest r = server.takeRequest();
         String requested = r.getBody().readUtf8();
         assertEquals("test-key", r.getHeader("x-api-key"));
-        assertTrue(requested.contains("claude-opus-5-6"));
+        assertTrue(requested.contains("claude-haiku-5-5"));
         assertFalse("전화번호는 보내지 않는다", requested.contains("0100000000"));
         assertNull(sent());
         hear("보내");
@@ -224,6 +224,20 @@ public class FlowTest {
         hear("보내");
         assertEquals("01000000001", sent().getDestinationAddress());
         assertEquals(Arrays.asList("길이 막혀서 좀 늦어"), sent().getParts());
+    }
+
+    @Test public void 출력_형식을_거절하면_형식_없이_다시_묻는다() throws Exception {
+        claude(400, "{}");
+        server.enqueue(new MockResponse().setBody(new JSONObject().put("stop_reason", "end_turn")
+                .put("content", new JSONArray().put(new JSONObject().put("type", "text")
+                        .put("text", "```json\n{\"recipient\":\"\",\"text\":\"조금 늦어.\"}\n```"))).toString()));
+        activity.startVoice();
+        hear("쫌 늦어");
+        awaitProposal();
+        assertTrue(server.takeRequest().getBody().readUtf8().contains("json_schema"));
+        assertFalse(server.takeRequest().getBody().readUtf8().contains("json_schema"));
+        hear("보내");
+        assertEquals(Arrays.asList("조금 늦어."), sent().getParts());
     }
 
     @Test public void 등록한_문구는_클로드에_묻지_않는다() throws Exception {
