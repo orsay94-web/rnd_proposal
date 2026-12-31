@@ -475,6 +475,10 @@ public class FlowTest {
 
     @Test public void 바로_말하기_아이콘은_듣기를_시작한다() {
         Intent open = new Intent(Intent.ACTION_MAIN).setClassName(app, "app.voicesms.MainActivity");
+        MainActivity fresh = Robolectric.buildActivity(MainActivity.class, open).setup().get();
+        wait(100);
+        assertEquals("듣고 있어요", ((TextView) fresh.findViewById(R.id.state)).getText().toString());
+        activity.findViewById(R.id.listen_on_open).performClick();
         controller.newIntent(open);
         wait(100);
         assertEquals("", state());

@@ -150,7 +150,8 @@ public class MainActivity extends Activity {
         if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         String a = i.getAction();
         boolean talkNow = i.getComponent() != null && i.getComponent().getClassName().endsWith(".TalkNow");
-        if (talkNow || Intent.ACTION_VOICE_COMMAND.equals(a) || Intent.ACTION_ASSIST.equals(a)) {
+        boolean opened = store.listenOnOpen && Intent.ACTION_MAIN.equals(a);
+        if (talkNow || opened || Intent.ACTION_VOICE_COMMAND.equals(a) || Intent.ACTION_ASSIST.equals(a)) {
             main.post(this::startVoice);
         }
     }
@@ -760,6 +761,19 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams fill = new LinearLayout.LayoutParams(-1, 0, 1);
         fill.setMargins(0, dp(12), 0, dp(12));
         root.addView(sv, fill);
+
+        CheckBox open = new CheckBox(this);
+        open.setId(R.id.listen_on_open);
+        open.setText("앱을 열면 바로 듣기");
+        open.setTextColor(MUTED);
+        open.setTextSize(16);
+        open.setMinHeight(dp(48));
+        open.setChecked(store.listenOnOpen);
+        open.setOnCheckedChangeListener((v, on) -> {
+            store.listenOnOpen = on;
+            store.save();
+        });
+        root.addView(open);
 
         TextView mic = button("누르고 말하기", 26, ACCENT, BG);
         mic.setId(R.id.mic);
