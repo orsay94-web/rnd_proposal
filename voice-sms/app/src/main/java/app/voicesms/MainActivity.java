@@ -59,7 +59,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /**
- * "누구에게?" → "내용은?" → 읽어 주고 3초 뒤 보낸다. 화면도 이 세 단계뿐이고, 말로도 손으로도 똑같이 할 수 있다.
+ * "누구에게 보낼까요?" → "내용을 말해주세요" → 읽어 주고 3초 뒤 보낸다. 화면도 이 세 단계뿐이고, 말로도 손으로도 똑같이 할 수 있다.
  */
 public class MainActivity extends Activity {
     private enum Step { IDLE, WHO, WHICH, WHAT, WORKING, READY, DONE }
@@ -289,9 +289,9 @@ public class MainActivity extends Activity {
         showPartial = text.isEmpty();
         show(Step.WHO);
         stateView.setText("");
-        speak(notice + (text.isEmpty() ? "" : text + ". ") + "누구에게?", () -> {
+        speak(notice + (text.isEmpty() ? "" : text + ". ") + "누구에게 보낼까요?", () -> {
             if (f != flow) return;
-            listen(f, "이름을 말하세요", said -> {
+            listen(f, "이름을 말해주세요", said -> {
                 if (said.isEmpty()) {
                     askWhoAgain(f, "못 들었어요. ", text, mayAskAgain);
                 } else if (said.get(0).trim().matches(CANCEL + "|아니(?:야|요)?|됐어요?")) {
@@ -386,7 +386,7 @@ public class MainActivity extends Activity {
         }
         speak(said + "몇 번?", () -> {
             if (f != flow) return;
-            listen(f, "번호를 말하세요", heard -> {
+            listen(f, "번호를 말해주세요", heard -> {
                 int i = Addressee.choice(heard, people);
                 if (i >= 0) choose(f, Collections.singletonList(people.get(i)), text, "");
                 else if (SpeechParser.answer(heard) == SpeechParser.Answer.NO) finishFlow("취소했어요");
@@ -411,9 +411,9 @@ public class MainActivity extends Activity {
         showPartial = true;
         show(Step.WHAT);
         stateView.setText("");
-        speak(notice + "내용은?", () -> {
+        speak(notice + "내용을 말해주세요", () -> {
             if (f != flow) return;
-            listen(f, "내용을 말하세요", said -> {
+            listen(f, "내용을 말해주세요", said -> {
                 List<String> heard = Addressee.inOrder(said, store.recipients, contacts());
                 if (!said.isEmpty() && said.get(0).trim().matches(CANCEL)) {
                     finishFlow("취소했어요");
@@ -969,7 +969,7 @@ public class MainActivity extends Activity {
         step = s;
         boolean idle = s == Step.IDLE;
         boolean named = s == Step.WHAT || s == Step.READY || (s == Step.WORKING || s == Step.DONE) && target != null;
-        titleView.setText(idle || s == Step.WHO || s == Step.WHICH ? "누구에게?" : named ? target.name + "에게" : "");
+        titleView.setText(idle || s == Step.WHO || s == Step.WHICH ? "누구에게 보낼까요?" : named ? target.name + "에게" : "");
         messageView.setText(idle ? "" : message);
         messageView.setVisibility(idle ? View.GONE : View.VISIBLE);
         if (idle) {

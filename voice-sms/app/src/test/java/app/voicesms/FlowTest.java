@@ -202,13 +202,13 @@ public class FlowTest {
         shot("main");
         call(new Intent(Intent.ACTION_MAIN));
         ready();
-        assertEquals("누구에게?", title());
-        assertEquals("이름을 말하세요", state());
+        assertEquals("누구에게 보낼까요?", title());
+        assertEquals("이름을 말해주세요", state());
         shot("who");
         hear("김민수");
         assertEquals("김민수에게", title());
         ready();
-        assertEquals("내용을 말하세요", state());
+        assertEquals("내용을 말해주세요", state());
         shot("what");
         hear("도착했어");
         assertEquals("도착했어", message());
@@ -230,7 +230,7 @@ public class FlowTest {
         assertEquals("김민수에게 보냈어요", state());
         shot("done");
         wait(5_000);
-        assertEquals("누구에게?", title());
+        assertEquals("누구에게 보낼까요?", title());
         assertTrue(activity.findViewById(R.id.mic).isShown());
     }
 
@@ -312,7 +312,7 @@ public class FlowTest {
         wait(400);
         partly("김민수");
         wait(450);
-        assertEquals("누구에게?", title());
+        assertEquals("누구에게 보낼까요?", title());
         wait(100);
         assertEquals("김민수에게", title());
         ready();
@@ -320,7 +320,7 @@ public class FlowTest {
         wait(1200);
         partly("길이 막혀서 늦어");
         wait(1200);
-        assertEquals("쉬었다 이어 말해도 끊지 않는다", "내용을 말하세요", state());
+        assertEquals("쉬었다 이어 말해도 끊지 않는다", "내용을 말해주세요", state());
         wait(1700);
         assertEquals("길이 막혀서 늦어", message());
         assertNull(sent());
@@ -349,7 +349,7 @@ public class FlowTest {
         hear("김민수");
         wait(400);
         hear("도착했어");
-        assertEquals(Arrays.asList("누구에게?", "내용은?", "김민수에게. 도착했어. 보낼게요."),
+        assertEquals(Arrays.asList("누구에게 보낼까요?", "내용을 말해주세요", "김민수에게. 도착했어. 보낼게요."),
                 shadowOf(org.robolectric.shadows.ShadowTextToSpeech.getLastTextToSpeechInstance()).getSpokenTextList());
         wait(400);
         assertTrue(audio.isStreamMute(music));
@@ -378,7 +378,7 @@ public class FlowTest {
         wait(300);
         partly("김민수한테 도착했다고");
         wait(800);
-        assertEquals("누구에게?", title());
+        assertEquals("누구에게 보낼까요?", title());
         hear("김민수한테 도착했다고 보내 줘");
         assertEquals("김민수에게", title());
         assertEquals("도착했어", message());
@@ -424,7 +424,7 @@ public class FlowTest {
         hear("이따 갈게");
         tap("사람 바꾸기");
         wait(20_000);
-        assertEquals("누구에게?", title());
+        assertEquals("누구에게 보낼까요?", title());
         assertEquals("이따 갈게", message());
         tap("김민수");
         assertEquals("김민수에게", title());
@@ -533,7 +533,7 @@ public class FlowTest {
         start();
         hear("철수한테 나 방금 도착했다고 해 줘");
         awaitProposal();
-        assertEquals("누구에게?", title());
+        assertEquals("누구에게 보낼까요?", title());
         assertNull(sent());
         hear("김민수");
         hear("보내");
@@ -570,13 +570,13 @@ public class FlowTest {
     @Test public void 대답이_없으면_한_번만_더_묻고_끝낸다() {
         start();
         hear();
-        assertEquals("누구에게?", title());
+        assertEquals("누구에게 보낼까요?", title());
         hear();
         assertEquals("누구인지 몰라서 보내지 않았어요", state());
         // 결과를 알려 주는 중에도 새로 시작할 수 있다.
         call(new Intent(Intent.ACTION_MAIN));
         ready();
-        assertEquals("이름을 말하세요", state());
+        assertEquals("이름을 말해주세요", state());
         hear("엄마");
         hear();
         hear();
@@ -668,12 +668,12 @@ public class FlowTest {
     @Test public void 번호를_덜_부르거나_이름을_못_찾으면_보내지_않는다() {
         start();
         hear("010 9999 002로 도착했어");
-        assertEquals("누구에게?", title());
+        assertEquals("누구에게 보낼까요?", title());
         hear("010 9999 002");
         assertEquals("누구인지 몰라서 보내지 않았어요", state());
         start();
         hear("홍길동한테 도착했다고 보내 줘");
-        assertEquals("누구에게?", title());
+        assertEquals("누구에게 보낼까요?", title());
         hear("홍길동");
         hear("홍길동이라고");
         assertEquals("누구인지 몰라서 보내지 않았어요", state());
@@ -717,7 +717,7 @@ public class FlowTest {
         for (Intent i : opens) {
             call(i);
             ready();
-            assertEquals("이름을 말하세요", state());
+            assertEquals("이름을 말해주세요", state());
             wait(60_000);
             assertNull(sent());
             activity.findViewById(R.id.cancel).performClick();
@@ -747,7 +747,7 @@ public class FlowTest {
             c.start().resume();
             wait(100);
             if (late < 60_000) ready();
-            assertEquals(late < 60_000 ? "이름을 말하세요" : "", stateOf(c.get()));
+            assertEquals(late < 60_000 ? "이름을 말해주세요" : "", stateOf(c.get()));
         }
     }
 
@@ -783,7 +783,7 @@ public class FlowTest {
     @Test public void 내용에_다른_사람이_나와도_받는_사람은_그대로다() {
         String[][] cases = {{"김민수한테 전화해", "엄마에게", "김민수한테 전화해"}, {"약속 세 시로 바꿔 줘", "엄마에게", "약속 세 시로 바꿔 줘"},
                 {"엄마한테 이따 간다고 보내 줘", "엄마에게", "이따 간다고"}, {"김민수", "엄마에게", "김민수"},
-                {"김민수한테 이따 간다고 보내 줘", "김민수에게", "이따 간다고"}, {"엄마 말고 김민수", "김민수에게", ""}, {"사람 바꿔 줘", "누구에게?", ""}};
+                {"김민수한테 이따 간다고 보내 줘", "김민수에게", "이따 간다고"}, {"엄마 말고 김민수", "김민수에게", ""}, {"사람 바꿔 줘", "누구에게 보낼까요?", ""}};
         for (String[] c : cases) {
             tap("엄마");
             hear(c[0]);
@@ -814,7 +814,7 @@ public class FlowTest {
             hear(c[0]);
             String got = sent() != earlier ? "보냄" : state().equals("취소했어요") ? "취소"
                     : state().contains("않았어요") ? "안 보냄"
-                    : title().equals("누구에게?") ? ("누구 " + message()).trim()
+                    : title().equals("누구에게 보낼까요?") ? ("누구 " + message()).trim()
                     : title() + " " + (message().isEmpty() ? "?" : message());
             if (!got.equals(c[1])) wrong.append(c[0]).append("  =>  ").append(got).append("  (").append(c[1]).append(")\n");
             controller.pause().stop().destroy();

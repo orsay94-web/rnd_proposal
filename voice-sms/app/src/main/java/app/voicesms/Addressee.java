@@ -125,7 +125,7 @@ final class Addressee {
                 || m.matches() && !person(m.group(1), false, registered, contacts).isEmpty();
     }
 
-    /** "내용은?"에 내용 대신 받는 사람을 바꾸거나 다시 불렀는지. "엄마한테 전화해"처럼 다른 사람이 나오는 내용은 그대로 둔다. */
+    /** "내용을 말해주세요"에 내용 대신 받는 사람을 바꾸거나 다시 불렀는지. "엄마한테 전화해"처럼 다른 사람이 나오는 내용은 그대로 둔다. */
     static boolean redirects(String said, List<String> heard, Store.Recipient target,
                              List<Store.Recipient> registered, List<Store.Recipient> contacts) {
         if (forTalk(said, registered, contacts)) return true;
