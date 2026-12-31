@@ -297,6 +297,69 @@ public class FlowTest {
         assertNull(sent());
     }
 
+    /** 인식기가 중간 결과로 들려준 말. */
+    private void partly(String text) {
+        Bundle b = new Bundle();
+        b.putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, new ArrayList<>(Arrays.asList(text)));
+        listener().onPartialResults(b);
+        wait(0);
+    }
+
+    @Test public void 말이_끝나면_인식기를_기다리지_않고_넘어간다() {
+        start();
+        ready();
+        partly("김민");
+        wait(400);
+        partly("김민수");
+        wait(450);
+        assertEquals("누구에게?", title());
+        wait(100);
+        assertEquals("김민수에게", title());
+        ready();
+        partly("길이");
+        wait(1200);
+        partly("길이 막혀서 늦어");
+        wait(1200);
+        assertEquals("쉬었다 이어 말해도 끊지 않는다", "내용을 말하세요", state());
+        wait(1700);
+        assertEquals("길이 막혀서 늦어", message());
+        assertNull(sent());
+        wait(6000);
+        assertEquals(Arrays.asList("길이 막혀서 늦어"), sent().getParts());
+    }
+
+    @Test public void 일찍_끝낸_인식기가_못_들었다고_해도_들은_말을_쓴다() {
+        tap("엄마");
+        ready();
+        partly("길이 막혀서 늦어");
+        wait(1350);
+        listener().onError(android.speech.SpeechRecognizer.ERROR_NO_MATCH);
+        wait(0);
+        assertEquals("길이 막혀서 늦어", message());
+        assertNull(sent());
+    }
+
+    @Test public void 이름_뒤에_내용을_이어_말하면_끊지_않는다() {
+        start();
+        ready();
+        partly("김민수");
+        wait(300);
+        partly("김민수한테 도착했다고");
+        wait(800);
+        assertEquals("누구에게?", title());
+        hear("김민수한테 도착했다고 보내 줘");
+        assertEquals("김민수에게", title());
+        assertEquals("도착했어", message());
+    }
+
+    @Test public void 짧은_말은_클로드를_기다리지_않는다() throws Exception {
+        claude(200, "{\"recipient\":\"\",\"text\":\"x\"}");
+        tap("엄마");
+        hear("조금 늦어");
+        assertEquals("조금 늦어", message());
+        assertEquals(0, server.getRequestCount());
+    }
+
     @Test public void 취소하거나_화면을_벗어나면_보내지_않는다() {
         tap("엄마");
         tap("도착했어");
@@ -373,7 +436,7 @@ public class FlowTest {
         start();
         hear("민수 한태 길이 마켜서 쫌 늦는 다고 해줘");
         awaitProposal();
-        RecordedRequest r = server.takeRequest();
+        RecordedRequest r = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS);
         String requested = r.getBody().readUtf8();
         assertEquals("test-key", r.getHeader("x-api-key"));
         assertTrue(requested.contains("claude-haiku-5-5"));
@@ -401,10 +464,10 @@ public class FlowTest {
                 .put("content", new JSONArray().put(new JSONObject().put("type", "text")
                         .put("text", "```json\n{\"recipient\":\"\",\"text\":\"조금 늦어.\"}\n```"))).toString()));
         tap("엄마");
-        hear("쫌 늦어");
+        hear("길이 마켜서 쫌 늦어");
         awaitProposal();
-        assertTrue(server.takeRequest().getBody().readUtf8().contains("json_schema"));
-        assertFalse(server.takeRequest().getBody().readUtf8().contains("json_schema"));
+        assertTrue(server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS).getBody().readUtf8().contains("json_schema"));
+        assertFalse(server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS).getBody().readUtf8().contains("json_schema"));
         hear("보내");
         assertEquals(Arrays.asList("조금 늦어."), sent().getParts());
     }
@@ -559,7 +622,7 @@ public class FlowTest {
         start();
         hear("010-9999-0021로 길이 막혀서 늦는다고 해 줘", "공일공 구구구구 공공이일로 길이 막혀서 늦는다고 해 줘");
         awaitProposal();
-        String requested = server.takeRequest().getBody().readUtf8();
+        String requested = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS).getBody().readUtf8();
         assertFalse(requested, requested.contains("9999") || requested.contains("구구"));
         wait(60_000);
         assertNull("번호는 대답을 들어야 보낸다", sent());
@@ -833,7 +896,7 @@ public class FlowTest {
         start();
         hear("엄마 말고 김민수한테 길이 막혀서 늦는다고 보내 줘");
         awaitProposal();
-        assertFalse(server.takeRequest().getBody().readUtf8().contains("말고"));
+        assertFalse(server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS).getBody().readUtf8().contains("말고"));
         assertEquals("김민수에게", title());
         hear("엄마로 바꿔 줘");
         assertEquals("엄마에게", title());

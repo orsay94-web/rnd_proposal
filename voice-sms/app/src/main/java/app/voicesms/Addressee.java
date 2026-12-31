@@ -279,6 +279,11 @@ final class Addressee {
         return missing;
     }
 
+    /** 이름만 말했고 그 이름이 한 명과 똑같다. */
+    static boolean known(String said, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        return named(said, registered, contacts).size() == 1;
+    }
+
     /** "누구에게 보낼까요?"에 대한 대답. */
     static List<Store.Recipient> who(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
         Addressee a = change(heard, registered, contacts);

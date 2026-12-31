@@ -65,12 +65,22 @@ public class MainActivity extends Activity {
 
     static final int COUNTDOWN_SECONDS = 3;
     private static final String CANCEL = "(?:취소|그만)(?:해|할래|해 ?줘|해 ?주세요)?[.!]?";
-    private static final int VOICE_WAIT_MS = 3_000;
-    private static final long MIC_WAIT_MS = 1_500;
+    /** 읽어 주는 음성이 이때까지 준비되지 않으면 소리 없이 듣기부터 시작한다. */
+    private static final int VOICE_WAIT_MS = 1_500;
+    private static final float VOICE_SPEED = 1.2f;
+    private static final long MIC_WAIT_MS = 800;
+    /** 들리는 말이 이만큼 바뀌지 않으면 말이 끝난 것으로 본다. 내용을 말할 때는 중간에 쉴 수 있어 더 기다린다. */
+    private static final long PAUSE_MS = 900;
+    private static final long CONTENT_PAUSE_MS = 1_300;
+    /** 아는 이름이나 "취소"만 들리면 더 빨리 넘어간다. */
+    private static final long SURE_MS = 500;
+    private static final long RESULT_WAIT_MS = 1_500;
+    /** 등록한 문구가 아니어도 이보다 짧으면 다듬을 것이 거의 없어 Claude를 기다리지 않는다. */
+    private static final int SHORT_TEXT = 6;
     private static final long UNLOCK_WAIT_MS = 60_000;
     private static final int MAX_CHOICES = 4;
     private static final long SEND_TIMEOUT_MS = 30_000;
-    static final long CLAUDE_TIMEOUT_MS = 10_000;
+    static final long CLAUDE_TIMEOUT_MS = 5_000;
     private static final int REQ_CONTACT = 1;
     private static final int REQ_PERMISSIONS = 2;
     private static final String ACTION_SENT = "app.voicesms.SENT";
@@ -139,6 +149,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         store = new Store(this);
+        ClaudeFormatter.plain = store.claudePlain;
         buildUi();
         tts = new TextToSpeech(this, status -> {
             if (isDestroyed()) return;
@@ -148,6 +159,7 @@ public class MainActivity extends Activity {
                 return;
             }
             int r = tts.setLanguage(Locale.KOREAN);
+            tts.setSpeechRate(VOICE_SPEED);
             ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED;
             if (!ttsReady) warnNoVoice();
         });
@@ -233,6 +245,7 @@ public class MainActivity extends Activity {
         message = "";
         heardView.setText("");
         loadContacts();
+        if (!store.claudeKey.isEmpty()) ClaudeFormatter.warmUp(store.claudeKey);
         return interrupt();
     }
 
@@ -393,7 +406,7 @@ public class MainActivity extends Activity {
         showPartial = true;
         show(Step.WHAT);
         stateView.setText("");
-        speak(notice + Addressee.say(target) + "에게. 내용은?", () -> {
+        speak(notice + "내용은?", () -> {
             if (f != flow) return;
             listen(f, "내용을 말하세요", said -> {
                 List<String> heard = Addressee.inOrder(said, store.recipients, contacts());
@@ -418,7 +431,9 @@ public class MainActivity extends Activity {
         List<Store.Recipient> people = to.isEmpty() && local.recipient >= 0
                 ? Collections.singletonList(store.recipients.get(local.recipient)) : to;
         // 등록한 문구로 맞춰졌으면 그대로 쓰는 편이 빠르고 정확하다.
-        if (!store.claudeKey.isEmpty() && !store.phrases.contains(local.text)) {
+        boolean plain = !people.isEmpty() && !local.text.endsWith("고")
+                && SpeechParser.strip(local.text).length() <= SHORT_TEXT;
+        if (!store.claudeKey.isEmpty() && !plain && !store.phrases.contains(local.text)) {
             askClaude(f, heard, local, people, unknown);
         } else if (people.isEmpty() && unknown != null) {
             askWho(f, missing(unknown), local.text, true);
@@ -472,6 +487,10 @@ public class MainActivity extends Activity {
             String reason = why;
             main.post(() -> {
                 problem[0] = reason;
+                if (store.claudePlain != ClaudeFormatter.plain) {
+                    store.claudePlain = ClaudeFormatter.plain;
+                    store.save();
+                }
                 done.accept(result);
             });
         }).start();
@@ -497,7 +516,7 @@ public class MainActivity extends Activity {
         String read = notice + Addressee.say(target) + "에게. " + message + ". ";
         // 읽어 주지 못하면 확인할 수 없고, 말로 부른 번호는 틀리면 모르는 사람에게 간다. 이때는 대답을 듣고 보낸다.
         if (!ttsReady || Addressee.isNumber(target)) confirm(f, read + "보낼까요?", true);
-        else speak(read + "보낼게요.", () -> {
+        else speak(read, () -> {
             if (f == flow) countdown(f, true);
         });
     }
@@ -581,6 +600,11 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 아직 읽는 중이면 기다리지 않는다. */
+    private List<Store.Recipient> contactsNow() {
+        return contactsTask != null && contactsTask.isDone() ? contacts() : new ArrayList<>();
+    }
+
     private void loadContacts() {
         contactsTask = null;
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return;
@@ -653,7 +677,7 @@ public class MainActivity extends Activity {
     private void speak(String text, Runnable then) {
         int f = flow;
         if (!ttsReady) {
-            if (then != null) main.postDelayed(then, 300);
+            if (then != null) main.post(then);
             return;
         }
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
@@ -683,6 +707,22 @@ public class MainActivity extends Activity {
         recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         recognizer.setRecognitionListener(new RecognitionListener() {
             private boolean done;
+            private String hearing = "";
+
+            /** 인식기가 말이 끝났다고 판단하기를 기다리지 않고 앞당긴다. */
+            private void settle(String text) {
+                boolean sure = text.matches(CANCEL) || step == Step.WHO
+                        && Addressee.known(text, store.recipients, contactsNow());
+                main.postDelayed(() -> {
+                    if (done || f != flow || !text.equals(hearing)) return;
+                    if (sure) {
+                        finish(Collections.singletonList(text));
+                        return;
+                    }
+                    recognizer.stopListening();
+                    main.postDelayed(() -> finish(Collections.singletonList(hearing)), RESULT_WAIT_MS);
+                }, sure ? SURE_MS : step == Step.WHAT ? CONTENT_PAUSE_MS : PAUSE_MS);
+            }
 
             private void finish(List<String> heard) {
                 if (done || f != flow) return;
@@ -700,7 +740,8 @@ public class MainActivity extends Activity {
             @Override public void onError(int error) {
                 if (done || f != flow) return;
                 if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                    finish(new ArrayList<>());
+                    // 일찍 끝내면 결과 대신 이 오류가 올 수 있다. 이미 들은 말이 있으면 그것을 쓴다.
+                    finish(hearing.isEmpty() ? new ArrayList<>() : Collections.singletonList(hearing));
                     return;
                 }
                 done = true;
@@ -711,9 +752,13 @@ public class MainActivity extends Activity {
 
             @Override public void onPartialResults(Bundle b) {
                 List<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                if (!done && f == flow && showPartial && r != null && !r.isEmpty()) {
-                    messageView.setText(r.get(0));
-                }
+                if (done || f != flow || r == null || r.isEmpty() || r.get(0).trim().isEmpty()) return;
+                String text = r.get(0).trim();
+                if (text.equals(hearing)) return;
+                hearing = text;
+                onSpeech.run();
+                if (showPartial) messageView.setText(text);
+                settle(text);
             }
 
             @Override public void onReadyForSpeech(Bundle b) {

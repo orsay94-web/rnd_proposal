@@ -30,12 +30,16 @@ final class Store {
     /** 비어 있으면 Claude를 쓰지 않는다. */
     String claudeKey;
 
+    /** 게이트웨이가 추가 설정을 받지 않는다. */
+    boolean claudePlain;
+
     private final SharedPreferences prefs;
 
     Store(Context c) {
         prefs = c.getSharedPreferences("store", Context.MODE_PRIVATE);
         askedContacts = prefs.getBoolean("askedContacts", false);
         claudeKey = prefs.getString("claudeKey", "");
+        claudePlain = prefs.getBoolean("claudePlain", false);
         try {
             JSONArray r = new JSONArray(prefs.getString("recipients", "[]"));
             for (int i = 0; i < r.length(); i++) {
@@ -72,6 +76,7 @@ final class Store {
                     .putString("phrases", new JSONArray(phrases).toString())
                     .putBoolean("askedContacts", askedContacts)
                     .putString("claudeKey", claudeKey)
+                    .putBoolean("claudePlain", claudePlain)
                     .apply();
         } catch (JSONException e) {
             throw new IllegalStateException(e);

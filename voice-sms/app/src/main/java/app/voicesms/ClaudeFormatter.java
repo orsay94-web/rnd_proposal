@@ -1,5 +1,7 @@
 package app.voicesms;
 
+import android.util.Log;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -139,14 +141,35 @@ final class ClaudeFormatter {
         }
     }
 
+    /** 게이트웨이가 출력 형식이나 생각 끄기를 받지 않는다. 다음부터는 처음부터 빼고 보낸다. */
+    static volatile boolean plain;
+
+    /** 말하는 동안 서버와 미리 연결해 둔다. 개인 정보는 보내지 않는다. */
+    static void warmUp(String key) {
+        if (testEndpoint != null) return;
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(server(key) + "/").openConnection();
+                c.setConnectTimeout(4_000);
+                c.setReadTimeout(4_000);
+                c.setInstanceFollowRedirects(false);
+                InputStream in = c.getResponseCode() < 400 ? c.getInputStream() : c.getErrorStream();
+                if (in != null) read(in);
+            } catch (IOException | RuntimeException e) {
+                Log.w("VoiceSms", "warm up failed", e);
+            }
+        }).start();
+    }
+
     /** 네트워크를 쓰므로 메인 스레드에서 부르지 않는다. text가 비어 있으면 뜻을 알 수 없다는 뜻이다. */
     static SpeechParser.Result format(String key, List<String> heard, List<String> names, List<String> phrases)
             throws IOException, JSONException {
         try {
-            return call(key, request(heard, names, phrases, true), names);
+            return call(key, request(heard, names, phrases, !plain), names);
         } catch (HttpException e) {
             // 게이트웨이가 출력 형식 지정을 받지 않으면 프롬프트의 형식 안내만으로 다시 요청한다.
             if (e.status != 400) throw e;
+            plain = true;
             return call(key, request(heard, names, phrases, false), names);
         }
     }
@@ -155,24 +178,21 @@ final class ClaudeFormatter {
             throws IOException, JSONException {
         HttpURLConnection c = (HttpURLConnection) new URL(
                 testEndpoint != null ? testEndpoint : server(key) + "/v1/gateway/claude/v1/messages/").openConnection();
-        try {
-            c.setConnectTimeout(4_000);
-            c.setReadTimeout(10_000);
-            c.setRequestMethod("POST");
-            c.setDoOutput(true);
-            c.setRequestProperty("content-type", "application/json");
-            c.setRequestProperty("x-api-key", key);
-            c.setRequestProperty("anthropic-version", "2023-06-01");
-            c.getOutputStream().write(body.toString().getBytes(StandardCharsets.UTF_8));
-            int status = c.getResponseCode();
-            if (status != 200) {
-                InputStream err = c.getErrorStream();
-                throw new HttpException(status, err == null ? "" : read(err));
-            }
-            return parse(new JSONObject(read(c.getInputStream())), names);
-        } finally {
-            c.disconnect();
+        // 끊지 않고 두어 다음 요청이 같은 연결을 쓰게 한다.
+        c.setConnectTimeout(4_000);
+        c.setReadTimeout(6_000);
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setRequestProperty("content-type", "application/json");
+        c.setRequestProperty("x-api-key", key);
+        c.setRequestProperty("anthropic-version", "2023-06-01");
+        c.getOutputStream().write(body.toString().getBytes(StandardCharsets.UTF_8));
+        int status = c.getResponseCode();
+        if (status != 200) {
+            InputStream err = c.getErrorStream();
+            throw new HttpException(status, err == null ? "" : read(err));
         }
+        return parse(new JSONObject(read(c.getInputStream())), names);
     }
 
     static JSONObject request(List<String> heard, List<String> names, List<String> phrases, boolean schemaFormat)
@@ -189,13 +209,16 @@ final class ClaudeFormatter {
                 .put("additionalProperties", false);
         JSONObject output = new JSONObject().put("effort", "low");
         if (schemaFormat) output.put("format", new JSONObject().put("type", "json_schema").put("schema", schema));
-        return new JSONObject()
+        JSONObject body = new JSONObject()
                 .put("model", MODEL)
                 .put("max_tokens", 1500)
                 .put("system", SYSTEM)
                 .put("output_config", output)
                 .put("messages", new JSONArray().put(new JSONObject()
                         .put("role", "user").put("content", input.toString())));
+        // 짧은 문장을 다듬는 일이라 생각 없이 바로 답하게 한다.
+        if (schemaFormat) body.put("thinking", new JSONObject().put("type", "disabled"));
+        return body;
     }
 
     static SpeechParser.Result parse(JSONObject response, List<String> names) throws IOException, JSONException {
