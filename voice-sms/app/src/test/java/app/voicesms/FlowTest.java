@@ -19,6 +19,12 @@ import android.telephony.SmsManager;
 import android.view.View;
 import android.widget.TextView;
 
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -121,7 +127,7 @@ public class FlowTest {
         assertEquals("보내는 중", state());
         sent().getSentIntents().get(0).send(Activity.RESULT_OK);
         wait(0);
-        assertEquals("보냈어요", state());
+        assertEquals("엄마에게 보냈어요", state());
     }
 
     @Test public void 실패하면_실패라고_알린다() throws Exception {
@@ -129,7 +135,7 @@ public class FlowTest {
         wait(3100);
         sent().getSentIntents().get(0).send(SmsManager.RESULT_ERROR_NO_SERVICE);
         wait(0);
-        assertEquals("보내지 못했어요", state());
+        assertEquals("엄마에게 보내지 못했어요", state());
     }
 
     @Test public void 취소하거나_화면을_벗어나면_보내지_않는다() {
@@ -167,6 +173,73 @@ public class FlowTest {
         hear("음");
         hear("음");
         assertEquals("대답을 못 들어서 보내지 않았어요", state());
+        assertNull(sent());
+    }
+
+    private MockWebServer server;
+
+    private void claude(int status, String text) throws Exception {
+        JSONObject body = new JSONObject().put("stop_reason", "end_turn").put("content", new JSONArray()
+                .put(new JSONObject().put("type", "thinking").put("thinking", ""))
+                .put(new JSONObject().put("type", "text").put("text", text)));
+        server = new MockWebServer();
+        server.enqueue(new MockResponse().setResponseCode(status).setBody(body.toString()));
+        server.start();
+        ClaudeFormatter.endpoint = server.url("/").toString();
+        Store s = new Store(app);
+        s.claudeKey = "test-key";
+        s.save();
+        activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+    }
+
+    private void awaitProposal() throws Exception {
+        for (int i = 0; i < 100 && state().startsWith("Claude"); i++) {
+            Thread.sleep(50);
+            shadowOf(Looper.getMainLooper()).idle();
+        }
+    }
+
+    @Test public void 클로드가_정리한_내용을_확인하고_보낸다() throws Exception {
+        claude(200, "{\"recipient\":\"김민수\",\"text\":\"길이 막혀서 조금 늦을 것 같아.\"}");
+        activity.startVoice();
+        hear("민수 한태 길이 마켜서 쫌 늦는 다고 해줘");
+        awaitProposal();
+        RecordedRequest r = server.takeRequest();
+        String requested = r.getBody().readUtf8();
+        assertEquals("test-key", r.getHeader("x-api-key"));
+        assertTrue(requested.contains("claude-opus-5-6"));
+        assertFalse("전화번호는 보내지 않는다", requested.contains("0100000000"));
+        assertNull(sent());
+        hear("보내");
+        assertEquals("01000000002", sent().getDestinationAddress());
+        assertEquals(Arrays.asList("길이 막혀서 조금 늦을 것 같아."), sent().getParts());
+    }
+
+    @Test public void 클로드가_안_되면_들은_대로_확인한다() throws Exception {
+        claude(401, "{}");
+        activity.startVoice();
+        hear("길이 막혀서 좀 늦어");
+        awaitProposal();
+        assertNull(sent());
+        hear("보내");
+        assertEquals("01000000001", sent().getDestinationAddress());
+        assertEquals(Arrays.asList("길이 막혀서 좀 늦어"), sent().getParts());
+    }
+
+    @Test public void 등록한_문구는_클로드에_묻지_않는다() throws Exception {
+        claude(200, "{\"recipient\":\"\",\"text\":\"x\"}");
+        activity.startVoice();
+        hear("도착해써");
+        hear("보내");
+        assertEquals(0, server.getRequestCount());
+        assertEquals(Arrays.asList("도착했어"), sent().getParts());
+    }
+
+    @Test public void 길게_누르기는_듣기만_시작한다() {
+        controller.newIntent(new Intent(Intent.ACTION_ASSIST));
+        wait(100);
+        assertEquals("듣고 있어요", state());
+        wait(60_000);
         assertNull(sent());
     }
 

@@ -26,6 +26,7 @@ import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.telephony.SmsManager;
+import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -40,6 +41,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONException;
+
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -49,6 +53,7 @@ import java.util.function.Consumer;
 public class MainActivity extends Activity {
     static final int COUNTDOWN_SECONDS = 3;
     private static final long SEND_TIMEOUT_MS = 30_000;
+    static final long CLAUDE_TIMEOUT_MS = 10_000;
     private static final int REQ_CONTACT = 1;
     private static final int REQ_PERMISSIONS = 2;
     private static final String ACTION_SENT = "app.voicesms.SENT";
@@ -90,7 +95,7 @@ public class MainActivity extends Activity {
             if (!sending || i.getIntExtra("flow", -1) != flow) return;
             if (getResultCode() != RESULT_OK) partFailed = true;
             if (--partsLeft == 0) {
-                finishFlow(partFailed ? "보내지 못했어요" : "보냈어요");
+                finishFlow(target.name + (partFailed ? "에게 보내지 못했어요" : "에게 보냈어요"));
             }
         }
     };
@@ -119,7 +124,8 @@ public class MainActivity extends Activity {
 
     private void handleIntent(Intent i) {
         // onPause/onResume 전환이 끝난 뒤에 시작한다.
-        if (Intent.ACTION_VOICE_COMMAND.equals(i.getAction())) main.post(this::startVoice);
+        String a = i.getAction();
+        if (Intent.ACTION_VOICE_COMMAND.equals(a) || Intent.ACTION_ASSIST.equals(a)) main.post(this::startVoice);
     }
 
     @Override
@@ -194,13 +200,46 @@ public class MainActivity extends Activity {
                 finishFlow("잘 못 들었어요. 보내지 않았어요");
                 return;
             }
-            if (r.recipient >= 0) target = store.recipients.get(r.recipient);
-            message = r.text;
-            panelTo.setText(target.name + "에게");
-            panelText.setText(message);
-            sendButton.setVisibility(View.VISIBLE);
-            confirm(f, target.name + "에게. " + message + ". 보낼까요?", true);
+            // 등록한 문구로 맞춰졌으면 그대로 쓰는 편이 빠르고 정확하다.
+            if (store.claudeKey.isEmpty() || store.phrases.contains(r.text)) propose(f, r, "");
+            else askClaude(f, heard, r);
         });
+    }
+
+    private void askClaude(int f, List<String> heard, SpeechParser.Result local) {
+        panelText.setText(local.text);
+        panelState.setText("Claude가 정리하고 있어요");
+        String key = store.claudeKey;
+        List<String> names = store.names();
+        List<String> phrases = new ArrayList<>(store.phrases);
+        boolean[] answered = {false};
+        Consumer<SpeechParser.Result> done = r -> {
+            if (answered[0] || f != flow) return;
+            answered[0] = true;
+            if (r == null) propose(f, local, "Claude 연결이 안 돼서 들은 대로 읽을게요. ");
+            else if (r.text.isEmpty()) finishFlow("무슨 말인지 몰라서 보내지 않았어요");
+            else propose(f, r, "");
+        };
+        main.postDelayed(() -> done.accept(null), CLAUDE_TIMEOUT_MS);
+        new Thread(() -> {
+            SpeechParser.Result r = null;
+            try {
+                r = ClaudeFormatter.format(key, heard, names, phrases);
+            } catch (IOException | JSONException | RuntimeException e) {
+                Log.e("VoiceSms", "claude failed", e);
+            }
+            SpeechParser.Result result = r;
+            main.post(() -> done.accept(result));
+        }).start();
+    }
+
+    private void propose(int f, SpeechParser.Result r, String notice) {
+        if (r.recipient >= 0) target = store.recipients.get(r.recipient);
+        message = r.text;
+        panelTo.setText(target.name + "에게");
+        panelText.setText(message);
+        sendButton.setVisibility(View.VISIBLE);
+        confirm(f, notice + target.name + "에게. " + message + ". 보낼까요?", true);
     }
 
     private void confirm(int f, String prompt, boolean mayAskAgain) {
@@ -267,7 +306,7 @@ public class MainActivity extends Activity {
             sms.sendMultipartTextMessage(target.number, null, parts, sent, null);
         } catch (RuntimeException e) {
             Log.e("VoiceSms", "send failed", e);
-            finishFlow("보내지 못했어요");
+            finishFlow(target.name + "에게 보내지 못했어요");
             return;
         }
         // 결과가 안 오면 보냈는지 알 수 없다. 두 번 보내지 않도록 다시 시도하지 않는다.
@@ -466,6 +505,11 @@ public class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(label("받는 사람", 16, MUTED), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView claude = button("", 16, CARD, ACCENT);
+        claude.setMinHeight(dp(48));
+        claude.setText(store.claudeKey.isEmpty() ? "Claude 꺼짐" : "Claude 켜짐");
+        claude.setOnClickListener(v -> editClaudeKey(claude));
+        top.addView(claude);
         CheckBox keep = new CheckBox(this);
         keep.setText("화면 켜 두기");
         keep.setTextColor(MUTED);
@@ -641,6 +685,33 @@ public class MainActivity extends Activity {
             });
         }
         b.show();
+    }
+
+    private void editClaudeKey(TextView label) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setHint(store.claudeKey.isEmpty() ? "sk-ant-..." : "저장된 키가 있어요");
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(input);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Claude로 정리하기")
+                .setMessage("Claude API 키를 넣으면 말한 내용을 Claude가 문자로 다듬어요. "
+                        + "말한 내용, 받는 사람 이름, 등록한 문구가 Anthropic으로 전송되고 쓴 만큼 요금이 나와요.")
+                .setView(box)
+                .setPositiveButton("저장", (d, w) -> {
+                    String k = input.getText().toString().trim();
+                    if (!k.isEmpty()) saveClaudeKey(label, k);
+                })
+                .setNegativeButton("닫기", null);
+        if (!store.claudeKey.isEmpty()) b.setNeutralButton("끄기", (d, w) -> saveClaudeKey(label, ""));
+        b.show();
+    }
+
+    private void saveClaudeKey(TextView label, String key) {
+        store.claudeKey = key;
+        store.save();
+        label.setText(key.isEmpty() ? "Claude 꺼짐" : "Claude 켜짐");
     }
 
     private void applyScreenOn() {

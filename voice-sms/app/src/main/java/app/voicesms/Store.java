@@ -27,12 +27,15 @@ final class Store {
     final List<String> phrases = new ArrayList<>();
     int selected;
     boolean keepScreenOn;
+    /** 비어 있으면 Claude를 쓰지 않는다. */
+    String claudeKey;
 
     private final SharedPreferences prefs;
 
     Store(Context c) {
         prefs = c.getSharedPreferences("store", Context.MODE_PRIVATE);
         keepScreenOn = prefs.getBoolean("keepScreenOn", false);
+        claudeKey = prefs.getString("claudeKey", "");
         try {
             JSONArray r = new JSONArray(prefs.getString("recipients", "[]"));
             for (int i = 0; i < r.length(); i++) {
@@ -81,6 +84,7 @@ final class Store {
                     .putString("phrases", new JSONArray(phrases).toString())
                     .putInt("selected", selected)
                     .putBoolean("keepScreenOn", keepScreenOn)
+                    .putString("claudeKey", claudeKey)
                     .apply();
         } catch (JSONException e) {
             throw new IllegalStateException(e);
