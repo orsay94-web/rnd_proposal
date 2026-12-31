@@ -15,6 +15,7 @@ import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.media.AudioManager;
 import android.content.res.ColorStateList;
 import android.os.Build;
 import android.os.Bundle;
@@ -66,7 +67,7 @@ public class MainActivity extends Activity {
     static final int COUNTDOWN_SECONDS = 3;
     private static final String CANCEL = "(?:취소|그만)(?:해|할래|해 ?줘|해 ?주세요)?[.!]?";
     /** 읽어 주는 음성이 이때까지 준비되지 않으면 소리 없이 듣기부터 시작한다. */
-    private static final int VOICE_WAIT_MS = 1_500;
+    private static final int VOICE_WAIT_MS = 4_000;
     private static final float VOICE_SPEED = 1.2f;
     private static final long MIC_WAIT_MS = 800;
     /** 들리는 말이 이만큼 바뀌지 않으면 말이 끝난 것으로 본다. 내용을 말할 때는 중간에 쉴 수 있어 더 기다린다. */
@@ -129,6 +130,7 @@ public class MainActivity extends Activity {
     private List<Store.Recipient> choices = Collections.emptyList();
     /** 새로 셀 때마다 바뀐다. */
     private int counting;
+    private AudioManager audio;
     /** 음성 준비가 끝났다(실패도 포함). */
     private boolean ttsAnswered;
     /** 이때까지 화면이 열리면 묻기 시작한다. 0이면 묻지 않는다. */
@@ -151,6 +153,9 @@ public class MainActivity extends Activity {
         store = new Store(this);
         ClaudeFormatter.plain = store.claudePlain;
         buildUi();
+        audio = getSystemService(AudioManager.class);
+        // 듣는 중에 앱이 죽었으면 꺼 둔 소리가 남아 있다.
+        unmute();
         tts = new TextToSpeech(this, status -> {
             if (isDestroyed()) return;
             ttsAnswered = true;
@@ -516,7 +521,7 @@ public class MainActivity extends Activity {
         String read = notice + Addressee.say(target) + "에게. " + message + ". ";
         // 읽어 주지 못하면 확인할 수 없고, 말로 부른 번호는 틀리면 모르는 사람에게 간다. 이때는 대답을 듣고 보낸다.
         if (!ttsReady || Addressee.isNumber(target)) confirm(f, read + "보낼까요?", true);
-        else speak(read, () -> {
+        else speak(read + "보낼게요.", () -> {
             if (f == flow) countdown(f, true);
         });
     }
@@ -788,6 +793,7 @@ public class MainActivity extends Activity {
             hints.addAll(Arrays.asList("보내", "취소", "다시"));
             i.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, hints);
         }
+        mute();
         recognizer.startListening(i);
     }
 
@@ -796,6 +802,24 @@ public class MainActivity extends Activity {
             recognizer.destroy();
             recognizer = null;
         }
+        unmute();
+    }
+
+    /**
+     * 듣는 동안 인식기의 알림음을 끈다. 언제 말할지는 음성으로 알려 주므로 필요 없다.
+     * 읽어 줄 수 없으면 알림음이 유일한 신호라 그대로 둔다.
+     */
+    private void mute() {
+        if (!ttsReady || store.muted || audio.isStreamMute(AudioManager.STREAM_MUSIC)) return;
+        store.setMuted(true);
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+    }
+
+    /** 앱이 끈 소리만 다시 켠다. */
+    private void unmute() {
+        if (!store.muted) return;
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+        store.setMuted(false);
     }
 
     // ---- 준비: 받는 사람과 권한 ----

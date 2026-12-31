@@ -33,12 +33,16 @@ final class Store {
     /** 게이트웨이가 추가 설정을 받지 않는다. */
     boolean claudePlain;
 
+    /** 앱이 미디어 소리를 꺼 둔 상태다. */
+    boolean muted;
+
     private final SharedPreferences prefs;
 
     Store(Context c) {
         prefs = c.getSharedPreferences("store", Context.MODE_PRIVATE);
         askedContacts = prefs.getBoolean("askedContacts", false);
         claudeKey = prefs.getString("claudeKey", "");
+        muted = prefs.getBoolean("muted", false);
         claudePlain = prefs.getBoolean("claudePlain", false);
         try {
             JSONArray r = new JSONArray(prefs.getString("recipients", "[]"));
@@ -63,6 +67,11 @@ final class Store {
         List<String> out = new ArrayList<>();
         for (Recipient r : recipients) out.add(r.name);
         return out;
+    }
+
+    void setMuted(boolean on) {
+        muted = on;
+        prefs.edit().putBoolean("muted", on).apply();
     }
 
     void save() {

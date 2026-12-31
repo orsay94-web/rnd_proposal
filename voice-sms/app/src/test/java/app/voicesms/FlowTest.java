@@ -339,6 +339,38 @@ public class FlowTest {
         assertNull(sent());
     }
 
+    @Test public void 알림음_대신_음성으로_안내한다() {
+        android.media.AudioManager audio = app.getSystemService(android.media.AudioManager.class);
+        int music = android.media.AudioManager.STREAM_MUSIC;
+        activity.start();
+        assertFalse("말할 때는 소리가 나야 한다", audio.isStreamMute(music));
+        wait(400);
+        assertTrue("들을 때는 알림음을 끈다", audio.isStreamMute(music));
+        hear("김민수");
+        wait(400);
+        hear("도착했어");
+        assertEquals(Arrays.asList("누구에게?", "내용은?", "김민수에게. 도착했어. 보낼게요."),
+                shadowOf(org.robolectric.shadows.ShadowTextToSpeech.getLastTextToSpeechInstance()).getSpokenTextList());
+        wait(400);
+        assertTrue(audio.isStreamMute(music));
+        controller.pause().stop();
+        assertFalse("화면을 벗어나면 다시 켠다", audio.isStreamMute(music));
+        controller.start().resume();
+        audio.adjustStreamVolume(music, android.media.AudioManager.ADJUST_MUTE, 0);
+        start();
+        activity.findViewById(R.id.cancel).performClick();
+        assertTrue("사용자가 끈 소리는 켜지 않는다", audio.isStreamMute(music));
+    }
+
+    @Test public void 듣다가_앱이_죽어도_다음에_소리를_되살린다() {
+        android.media.AudioManager audio = app.getSystemService(android.media.AudioManager.class);
+        audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, 0);
+        new Store(app).setMuted(true);
+        launch();
+        assertFalse(audio.isStreamMute(android.media.AudioManager.STREAM_MUSIC));
+        assertFalse(new Store(app).muted);
+    }
+
     @Test public void 이름_뒤에_내용을_이어_말하면_끊지_않는다() {
         start();
         ready();
