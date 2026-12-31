@@ -214,7 +214,8 @@ final class ClaudeFormatter {
         String name = out.getString("recipient").trim();
         int who = names.indexOf(name);
         if (who < 0 && !name.isEmpty()) who = SpeechParser.Result.UNREGISTERED;
-        return new SpeechParser.Result(who, out.getString("text").trim());
+        return new SpeechParser.Result(who, out.getString("text").trim(),
+                who == SpeechParser.Result.UNREGISTERED ? name : null);
     }
 
     private static JSONArray array(Collection<String> c) {

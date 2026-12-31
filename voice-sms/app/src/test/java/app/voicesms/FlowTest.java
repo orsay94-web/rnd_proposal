@@ -59,13 +59,32 @@ public class FlowTest {
         }
     }
 
+    /** 이름과 번호는 모두 가짜다. */
+    public static class FakeContacts extends android.content.ContentProvider {
+        @Override public boolean onCreate() { return true; }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) {
+            android.database.MatrixCursor c = new android.database.MatrixCursor(p);
+            c.addRow(new Object[] {"박영희", "010-0000-0011"});
+            c.addRow(new Object[] {"이철호", "+82 10-0000-0012"});
+            c.addRow(new Object[] {"최철호", "010-0000-0013"});
+            c.addRow(new Object[] {"사무실", "032-000-0000"});
+            return c;
+        }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+    }
+
     private Application app;
     private ActivityController<MainActivity> controller;
     private MainActivity activity;
 
     @Before public void setUp() {
         app = RuntimeEnvironment.getApplication();
-        shadowOf(app).grantPermissions(Manifest.permission.SEND_SMS, Manifest.permission.RECORD_AUDIO);
+        shadowOf(app).grantPermissions(Manifest.permission.SEND_SMS, Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.READ_CONTACTS);
+        Robolectric.buildContentProvider(FakeContacts.class).create("com.android.contacts");
         ComponentName svc = new ComponentName(app, "FakeRecognizer");
         shadowOf(app.getPackageManager()).addServiceIfNotPresent(svc);
         try {
@@ -269,7 +288,7 @@ public class FlowTest {
         activity.startVoice();
         hear("철수한테 나 방금 도착했다고 해 줘");
         awaitProposal();
-        assertEquals("목록에 없는 사람이라 보내지 않았어요", state());
+        assertEquals("철수, 찾지 못했어요. 보내지 않았어요", state());
         assertNull(sent());
     }
 
@@ -333,6 +352,91 @@ public class FlowTest {
         assertEquals("듣고 있어요", state());
         wait(60_000);
         assertNull(sent());
+    }
+
+    @Test public void 연락처의_이름만_불러도_보낸다() {
+        activity.startVoice();
+        hear("박영희한테 도착했다고 보내 줘");
+        assertNull(sent());
+        hear("보내");
+        assertEquals("01000000011", sent().getDestinationAddress());
+        assertEquals(Arrays.asList("도착했어"), sent().getParts());
+    }
+
+    @Test public void 같은_이름이_여럿이면_묻는다() throws Exception {
+        activity.startVoice();
+        hear("철호한테 도착했어");
+        assertNull(sent());
+        shot("which");
+        hear("2번");
+        hear("응 보내");
+        assertEquals("01000000013", sent().getDestinationAddress());
+    }
+
+    @Test public void 이름만_부르면_내용을_묻는다() {
+        activity.startVoice();
+        hear("박영희한테 문자 보내 줘");
+        hear("우유 사 갈까");
+        hear("보내");
+        assertEquals("01000000011", sent().getDestinationAddress());
+        assertEquals(Arrays.asList("우유 사 갈까"), sent().getParts());
+    }
+
+    @Test public void 번호를_부르면_그_번호로_보내고_번호는_클로드에_주지_않는다() throws Exception {
+        claude(200, "{\"recipient\":\"\",\"text\":\"길이 막혀서 늦어.\"}");
+        activity.startVoice();
+        hear("010-9999-0021로 길이 막혀서 늦는다고 해 줘", "공일공 구구구구 공공이일로 길이 막혀서 늦는다고 해 줘");
+        awaitProposal();
+        String requested = server.takeRequest().getBody().readUtf8();
+        assertFalse(requested, requested.contains("9999") || requested.contains("구구"));
+        hear("보내");
+        assertEquals("01099990021", sent().getDestinationAddress());
+        sent().getSentIntents().get(0).send(Activity.RESULT_OK);
+        wait(0);
+        assertEquals("010-9999-0021에게 보냈어요", state());
+    }
+
+    @Test public void 번호를_덜_부르거나_이름을_못_찾으면_보내지_않는다() {
+        activity.startVoice();
+        hear("010 9999 002로 도착했어");
+        assertEquals("번호를 다 듣지 못했어요. 보내지 않았어요", state());
+        activity.startVoice();
+        hear("홍길동한테 도착했다고 보내 줘");
+        assertEquals("홍길동, 찾지 못했어요. 보내지 않았어요", state());
+        assertNull(sent());
+    }
+
+    @Test public void 등록한_사람이_없어도_부르면_보낸다() {
+        Store s = new Store(app);
+        s.recipients.clear();
+        s.selected = 0;
+        s.save();
+        activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        activity.startVoice();
+        hear("도착했어");
+        assertEquals("누구에게 보낼지 못 들었어요. 보내지 않았어요", state());
+        activity.startVoice();
+        hear("박영희한테 도착했어");
+        hear("보내");
+        assertEquals("01000000011", sent().getDestinationAddress());
+    }
+
+    @Test public void 말에서_번호를_찾는다() {
+        java.util.List<Store.Recipient> none = new ArrayList<>();
+        String[][] cases = {
+                {"공일공 일이삼사 오육칠팔로 이따 갈게", "01012345678", "이따 갈게"},
+                {"공일공에 일이삼사에 오륙칠팔번으로 도착했어", "01012345678", "도착했어"},
+                {"01012345678 도착했어", "01012345678", "도착했어"},
+                {"도착했다고 010-1234-5678로 보내 줘", "01012345678", "도착했다고 보내 줘"},
+                {"010 1234 5678", "01012345678", ""}};
+        for (String[] c : cases) {
+            Addressee a = Addressee.find(Arrays.asList(c[0]), none, none);
+            assertEquals(c[0], 1, a.to.size());
+            assertEquals(c[1], a.to.get(0).number);
+            assertEquals(c[2], a.rest.get(0));
+        }
+        assertTrue(Addressee.find(Arrays.asList("내 번호 010-1234-5678이야"), none, none).to.isEmpty());
+        assertEquals("공일공, 일이삼사, 오육칠팔", Addressee.say(new Store.Recipient("010-1234-5678", "01012345678")));
     }
 
     @Test public void 바로_말하기_아이콘은_듣기를_시작한다() {

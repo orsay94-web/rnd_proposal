@@ -46,13 +46,19 @@ import org.json.JSONException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
     static final int COUNTDOWN_SECONDS = 3;
+    private static final int MAX_CHOICES = 4;
     private static final long SEND_TIMEOUT_MS = 30_000;
     static final long CLAUDE_TIMEOUT_MS = 10_000;
     private static final int REQ_CONTACT = 1;
@@ -82,6 +88,9 @@ public class MainActivity extends Activity {
     private boolean partFailed;
     private Store.Recipient target;
     private String message;
+    /** 듣는 동안 들리는 말을 화면에 보여 줄지. 고를 이름이나 보낼 내용이 떠 있을 때는 덮지 않는다. */
+    private boolean showPartial;
+    private FutureTask<List<Store.Recipient>> contactsTask;
     private Runnable afterPermission;
 
     private LinearLayout people;
@@ -99,7 +108,7 @@ public class MainActivity extends Activity {
             if (!sending || i.getIntExtra("send", 0) != sendId) return;
             if (getResultCode() != RESULT_OK) partFailed = true;
             if (--partsLeft == 0) {
-                finishFlow(target.name + (partFailed ? "에게 보내지 못했어요" : "에게 보냈어요"));
+                finishSend(!partFailed);
             }
         }
     };
@@ -178,6 +187,10 @@ public class MainActivity extends Activity {
 
     /** 문구 버튼: 읽어 주면서 3초를 센 뒤 보낸다. */
     void startPhrase(String phrase) {
+        if (store.current() == null) {
+            toast("먼저 받는 사람을 추가해 주세요");
+            return;
+        }
         if (active || !ready(() -> startPhrase(phrase), Manifest.permission.SEND_SMS)) return;
         int f = begin(store.current(), phrase);
         sendButton.setVisibility(View.VISIBLE);
@@ -203,6 +216,7 @@ public class MainActivity extends Activity {
             toast("이 폰에서 음성인식을 찾지 못했어요. 구글 앱이 켜져 있는지 확인해 주세요.");
             return;
         }
+        loadContacts();
         int f = begin(store.current(), "");
         listenForMessage(f);
     }
@@ -212,19 +226,58 @@ public class MainActivity extends Activity {
         panelText.setText("");
         sendButton.setVisibility(View.GONE);
         panelState.setText("듣고 있어요");
+        showPartial = true;
         listen(f, heard -> {
-            SpeechParser.Result r = SpeechParser.parse(heard, store.names(), store.phrases);
-            if (r == null) {
-                finishFlow("잘 못 들었어요. 보내지 않았어요");
+            Addressee a = Addressee.find(heard, store.recipients, contacts());
+            if (a.brokenNumber) {
+                finishFlow("번호를 다 듣지 못했어요. 보내지 않았어요");
                 return;
             }
-            // 등록한 문구로 맞춰졌으면 그대로 쓰는 편이 빠르고 정확하다.
-            if (store.claudeKey.isEmpty() || store.phrases.contains(r.text)) propose(f, r, "");
-            else askClaude(f, heard, r);
+            SpeechParser.Result r = SpeechParser.parse(
+                    a.rest, a.to.isEmpty() ? store.names() : new ArrayList<>(), store.phrases);
+            if (r != null) {
+                arrange(f, a.withoutNumber, r, a.to, a.unknown);
+            } else if (!a.to.isEmpty()) {
+                // 받는 사람만 불렀다.
+                choose(f, a.to, () -> askContent(f));
+            } else {
+                finishFlow("잘 못 들었어요. 보내지 않았어요");
+            }
         });
     }
 
-    private void askClaude(int f, List<String> heard, SpeechParser.Result local) {
+    private void askContent(int f) {
+        List<Store.Recipient> to = Collections.singletonList(target);
+        panelText.setText("");
+        panelState.setText("뭐라고 보낼까요?");
+        speak(Addressee.say(target) + "에게 뭐라고 보낼까요?", () -> {
+            if (f != flow) return;
+            panelState.setText("듣고 있어요");
+            showPartial = true;
+            listen(f, heard -> {
+                SpeechParser.Result r = SpeechParser.parse(heard, new ArrayList<>(), store.phrases);
+                if (r == null) finishFlow("잘 못 들었어요. 보내지 않았어요");
+                else if (r.text.matches("취소(?:해|해 ?줘)?[.!]?")) finishFlow("취소했어요");
+                else arrange(f, heard, r, to, null);
+            });
+        });
+    }
+
+    /** 들은 말을 문자로 다듬고 받는 사람을 정한다. to가 비어 있으면 이름을 못 찾은 것이다. */
+    private void arrange(int f, List<String> heard, SpeechParser.Result local, List<Store.Recipient> to, String unknown) {
+        List<Store.Recipient> people = to.isEmpty() && local.recipient >= 0
+                ? Collections.singletonList(store.recipients.get(local.recipient)) : to;
+        // 등록한 문구로 맞춰졌으면 그대로 쓰는 편이 빠르고 정확하다.
+        if (store.claudeKey.isEmpty() || store.phrases.contains(local.text)) {
+            if (people.isEmpty() && unknown != null) notFound(unknown);
+            else deliver(f, people, local.text, "");
+        } else {
+            askClaude(f, heard, local, people, unknown);
+        }
+    }
+
+    private void askClaude(int f, List<String> heard, SpeechParser.Result local,
+                           List<Store.Recipient> people, String unknown) {
         panelText.setText(local.text);
         panelState.setText("Claude가 정리하고 있어요");
         String key = store.claudeKey;
@@ -235,12 +288,23 @@ public class MainActivity extends Activity {
         Consumer<SpeechParser.Result> done = r -> {
             if (answered[0] || f != flow) return;
             answered[0] = true;
-            if (r == null) propose(f, local, problem[0] + " 들은 대로 읽을게요. ");
-            else if (r.text.isEmpty()) finishFlow("무슨 말인지 몰라서 보내지 않았어요");
-            else if (r.recipient >= 0) propose(f, r, "");
-            else if (local.recipient >= 0) propose(f, new SpeechParser.Result(local.recipient, r.text), "");
-            else if (r.recipient == SpeechParser.Result.UNREGISTERED) finishFlow("목록에 없는 사람이라 보내지 않았어요");
-            else propose(f, r, "");
+            if (r == null) {
+                if (people.isEmpty() && unknown != null) notFound(unknown);
+                else deliver(f, people, local.text, problem[0] + " 들은 대로 읽을게요. ");
+                return;
+            }
+            List<Store.Recipient> to = people;
+            if (to.isEmpty() && r.recipient >= 0) {
+                to = Collections.singletonList(store.recipients.get(r.recipient));
+            } else if (to.isEmpty() && r.called != null) {
+                to = Addressee.match(r.called, store.recipients, contacts());
+                if (to.isEmpty()) {
+                    notFound(r.called);
+                    return;
+                }
+            }
+            if (r.text.isEmpty()) finishFlow("무슨 말인지 몰라서 보내지 않았어요");
+            else deliver(f, to, r.text, "");
         };
         main.postDelayed(() -> done.accept(null), CLAUDE_TIMEOUT_MS);
         new Thread(() -> {
@@ -261,13 +325,85 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void propose(int f, SpeechParser.Result r, String notice) {
-        if (r.recipient >= 0) target = store.recipients.get(r.recipient);
-        message = r.text;
-        panelTo.setText(target.name + "에게");
+    private void notFound(String name) {
+        boolean allowed = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+        finishFlow((allowed ? "" : "연락처 권한이 없어서 ") + name + ", 찾지 못했어요. 보내지 않았어요");
+    }
+
+    private void deliver(int f, List<Store.Recipient> to, String text, String notice) {
+        if (to.isEmpty() && store.current() == null) {
+            finishFlow("누구에게 보낼지 못 들었어요. 보내지 않았어요");
+            return;
+        }
+        choose(f, to.isEmpty() ? Collections.singletonList(store.current()) : to, () -> propose(f, text, notice));
+    }
+
+    /** 한 명이면 바로, 여럿이면 물어서 target을 정한 뒤 이어 간다. */
+    private void choose(int f, List<Store.Recipient> people, Runnable next) {
+        if (people.size() > MAX_CHOICES) {
+            finishFlow("비슷한 이름이 너무 많아요. 이름 전체를 불러 주세요. 보내지 않았어요");
+        } else if (people.size() > 1) {
+            askWhich(f, people, next, true);
+        } else {
+            target = people.get(0);
+            panelTo.setText(target.name + "에게");
+            next.run();
+        }
+    }
+
+    private void askWhich(int f, List<Store.Recipient> people, Runnable next, boolean mayAskAgain) {
+        StringBuilder shown = new StringBuilder();
+        StringBuilder said = new StringBuilder();
+        for (int i = 0; i < people.size(); i++) {
+            Store.Recipient p = people.get(i);
+            boolean sameName = false;
+            for (Store.Recipient q : people) sameName |= q != p && q.name.equals(p.name);
+            String tail = sameName ? p.number.substring(Math.max(0, p.number.length() - 4)) : "";
+            shown.append(i + 1).append("번 ").append(p.name).append(sameName ? " " + tail : "").append('\n');
+            said.append(i + 1).append("번, ").append(p.name)
+                    .append(sameName ? " 끝번호 " + Addressee.sayDigits(tail) : "").append(". ");
+        }
+        showPartial = false;
+        panelTo.setText("누구에게 보낼까요?");
+        panelText.setText(shown.toString().trim());
+        panelState.setText("몇 번이에요?");
+        speak(said + "몇 번이에요?", () -> {
+            if (f != flow) return;
+            panelState.setText("번호를 말하세요");
+            listen(f, heard -> {
+                int i = Addressee.choice(heard, people);
+                if (i >= 0) choose(f, Collections.singletonList(people.get(i)), next);
+                else if (SpeechParser.answer(heard) == SpeechParser.Answer.NO) finishFlow("취소했어요");
+                else if (mayAskAgain) askWhich(f, people, next, false);
+                else finishFlow("누구인지 못 들어서 보내지 않았어요");
+            });
+        });
+    }
+
+    private void propose(int f, String text, String notice) {
+        message = text;
+        showPartial = false;
         panelText.setText(message);
         sendButton.setVisibility(View.VISIBLE);
-        confirm(f, notice + target.name + "에게. " + message + ". 보낼까요?", true);
+        confirm(f, notice + Addressee.say(target) + "에게. " + message + ". 보낼까요?", true);
+    }
+
+    /** 말하기를 시작할 때 따로 읽기 시작하므로 여기서는 거의 기다리지 않는다. */
+    private List<Store.Recipient> contacts() {
+        if (contactsTask == null) return new ArrayList<>();
+        try {
+            return contactsTask.get(3, TimeUnit.SECONDS);
+        } catch (InterruptedException | ExecutionException | TimeoutException e) {
+            Log.e("VoiceSms", "contacts failed", e);
+            return new ArrayList<>();
+        }
+    }
+
+    private void loadContacts() {
+        contactsTask = null;
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return;
+        contactsTask = new FutureTask<>(() -> Addressee.contacts(getContentResolver()));
+        new Thread(contactsTask).start();
     }
 
     private void confirm(int f, String prompt, boolean mayAskAgain) {
@@ -305,7 +441,7 @@ public class MainActivity extends Activity {
         if (ttsReady) tts.stop();
         target = to;
         message = text;
-        panelTo.setText(to.name + "에게");
+        panelTo.setText(to == null ? "받는 사람을 불러 주세요" : to.name + "에게");
         panelText.setText(text);
         cancelButton.setVisibility(View.VISIBLE);
         panel.setVisibility(View.VISIBLE);
@@ -338,7 +474,7 @@ public class MainActivity extends Activity {
             sms.sendMultipartTextMessage(target.number, null, parts, sent, null);
         } catch (RuntimeException e) {
             Log.e("VoiceSms", "send failed", e);
-            finishFlow(target.name + "에게 보내지 못했어요");
+            finishSend(false);
             return;
         }
         // 결과가 안 오면 보냈는지 알 수 없다. 두 번 보내지 않도록 다시 시도하지 않는다.
@@ -347,7 +483,16 @@ public class MainActivity extends Activity {
         }, SEND_TIMEOUT_MS);
     }
 
+    private void finishSend(boolean ok) {
+        String result = ok ? "에게 보냈어요" : "에게 보내지 못했어요";
+        finishFlow(target.name + result, Addressee.say(target) + result);
+    }
+
     private void finishFlow(String result) {
+        finishFlow(result, result);
+    }
+
+    private void finishFlow(String result, String said) {
         int f = ++flow;
         active = false;
         sending = false;
@@ -355,7 +500,7 @@ public class MainActivity extends Activity {
         sendButton.setVisibility(View.GONE);
         cancelButton.setVisibility(View.GONE);
         panelState.setText(result);
-        speak(result, null);
+        speak(said, null);
         main.postDelayed(() -> {
             if (f == flow) hidePanel();
         }, 2500);
@@ -431,7 +576,7 @@ public class MainActivity extends Activity {
 
             @Override public void onPartialResults(Bundle b) {
                 List<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                if (!done && f == flow && message.isEmpty() && r != null && !r.isEmpty()) {
+                if (!done && f == flow && showPartial && r != null && !r.isEmpty()) {
                     panelText.setText(r.get(0));
                 }
             }
@@ -468,13 +613,17 @@ public class MainActivity extends Activity {
     // ---- 준비: 받는 사람과 권한 ----
 
     private boolean ready(Runnable retry, String... permissions) {
-        if (store.current() == null) {
-            toast("먼저 받는 사람을 추가해 주세요");
-            return false;
-        }
         List<String> missing = new ArrayList<>();
         for (String p : permissions) {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
+        }
+        // 연락처는 이름으로 찾을 때만 쓴다. 허락하지 않아도 나머지는 된다.
+        if (Arrays.asList(permissions).contains(Manifest.permission.RECORD_AUDIO) && !store.askedContacts) {
+            store.askedContacts = true;
+            store.save();
+            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.READ_CONTACTS);
+            }
         }
         if (missing.isEmpty()) return true;
         afterPermission = retry;
@@ -488,7 +637,9 @@ public class MainActivity extends Activity {
         afterPermission = null;
         if (req != REQ_PERMISSIONS || next == null) return;
         boolean ok = results.length > 0;
-        for (int r : results) ok &= r == PackageManager.PERMISSION_GRANTED;
+        for (int i = 0; i < results.length; i++) {
+            ok &= results[i] == PackageManager.PERMISSION_GRANTED || perms[i].equals(Manifest.permission.READ_CONTACTS);
+        }
         if (ok) {
             next.run();
         } else {

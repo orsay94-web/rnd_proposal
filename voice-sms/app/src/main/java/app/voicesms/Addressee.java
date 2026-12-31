@@ -1,0 +1,204 @@
+package app.voicesms;
+
+import android.content.ContentResolver;
+import android.database.Cursor;
+import android.provider.ContactsContract.CommonDataKinds.Phone;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** 말에서 받는 사람(이름이나 전화번호)을 찾아 떼어 낸다. 연락처는 폰 안에서만 비교한다. */
+final class Addressee {
+    /** 맞는 사람. 여럿이면 누구인지 물어야 한다. */
+    final List<Store.Recipient> to;
+    /** 받는 사람을 부른 것이 분명한데 찾지 못한 이름. 없으면 null. */
+    final String unknown;
+    /** 번호를 부르다 만 것처럼 들렸다. */
+    final boolean brokenNumber;
+    /** 받는 사람을 뺀 나머지 말. */
+    final List<String> rest;
+    /** 이름은 두고 받는 번호만 뺀 말. 받는 번호는 폰 밖으로 보내지 않는다. */
+    final List<String> withoutNumber;
+
+    private Addressee(List<Store.Recipient> to, String unknown, boolean brokenNumber,
+                      List<String> rest, List<String> withoutNumber) {
+        this.to = to;
+        this.unknown = unknown;
+        this.brokenNumber = brokenNumber;
+        this.rest = rest;
+        this.withoutNumber = withoutNumber;
+    }
+
+    private static final String ZERO = "[0공영]";
+    private static final String DIGIT = "[0-9공영일이삼사오육륙칠팔구]";
+    private static final Pattern NUMBER = Pattern.compile("(?<![0-9])(" + ZERO + "[\\s-]*[1일][\\s-]*" + ZERO
+            + "(?:[\\s-]*에?[\\s-]*" + DIGIT + "){8})(?![0-9])\\s*번?\\s*(으로|로|한테|에게|에다가?|에)?(?=\\s|$|[^가-힣]|문자|메시지|보내)\\s*");
+    private static final Pattern NUMBER_START =
+            Pattern.compile("^" + ZERO + "[\\s-]*[1일][\\s-]*" + ZERO + "[\\s-]*" + DIGIT + "[\\s-]*" + DIGIT);
+    private static final Pattern SEND = Pattern.compile("^(?:문자|메시지|메세지)?\\s*(?:로|를|좀)?\\s*(?:보내|전해)");
+
+    static Addressee find(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        String number = null;
+        List<String> rest = new ArrayList<>();
+        for (String h : heard) {
+            if (h == null) continue;
+            Matcher m = NUMBER.matcher(h.trim());
+            if (!m.find()) continue;
+            String before = h.trim().substring(0, m.start()).trim();
+            String after = h.trim().substring(m.end()).trim();
+            // 말 중간의 번호는 "…로 보내 줘"일 때만 받는 번호다. 아니면 문자 내용이다.
+            if (!before.isEmpty() && (m.group(2) == null || !SEND.matcher(after).find())) continue;
+            if (number == null) number = digits(m.group(1));
+            rest.add((before + " " + after).trim());
+        }
+        if (number != null) {
+            Store.Recipient r = new Store.Recipient(pretty(number), number);
+            for (List<Store.Recipient> people : java.util.Arrays.asList(contacts, registered)) {
+                for (Store.Recipient p : people) {
+                    if (number.equals(mobile(p.number))) r = p;
+                }
+            }
+            return new Addressee(Collections.singletonList(r), null, false, rest, rest);
+        }
+        List<Store.Recipient> to = Collections.emptyList();
+        String unknown = null;
+        boolean first = true;
+        for (String h : heard) {
+            if (h == null || h.trim().isEmpty()) continue;
+            if (first && NUMBER_START.matcher(h.trim()).find()) {
+                return new Addressee(to, null, true, heard, Collections.emptyList());
+            }
+            Matcher m = SpeechParser.TO.matcher(h.trim());
+            if (m.matches()) {
+                if (to.isEmpty()) to = match(m.group(1), registered, contacts);
+                if (first && SpeechParser.strip(m.group(1)).length() >= 2
+                        && SpeechParser.COMMAND.matcher(m.group(2)).find()) unknown = m.group(1).trim();
+                rest.add(m.group(2));
+            } else {
+                rest.add(h);
+            }
+            first = false;
+        }
+        if (to.isEmpty()) return new Addressee(to, unknown, false, heard, heard);
+        return new Addressee(to, null, false, rest, heard);
+    }
+
+    /** 똑같은 이름, 이름의 일부, 비슷한 소리 순서로 찾는다. 각 단계에서 앱에 등록한 사람이 먼저다. */
+    static List<Store.Recipient> match(String said, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        String full = SpeechParser.strip(said);
+        List<String> forms = new ArrayList<>(Collections.singletonList(full));
+        String shorter = full.replaceAll("(?:님|씨|이)$", "");
+        if (shorter.length() >= 2 && !shorter.equals(full)) forms.add(shorter);
+        for (String name : forms) {
+            for (boolean exact : new boolean[] {true, false}) {
+                if (!exact && name.length() < 2) continue;
+                for (List<Store.Recipient> people : java.util.Arrays.asList(registered, contacts)) {
+                    List<Store.Recipient> hit = new ArrayList<>();
+                    for (Store.Recipient p : people) {
+                        String n = SpeechParser.strip(p.name);
+                        if (exact ? n.equals(name) : n.contains(name)) hit.add(p);
+                    }
+                    if (!hit.isEmpty()) return distinct(hit);
+                }
+            }
+        }
+        List<Store.Recipient> best = new ArrayList<>();
+        double score = SpeechParser.NAME_THRESHOLD;
+        if (full.length() < 2) return best;
+        for (List<Store.Recipient> people : java.util.Arrays.asList(registered, contacts)) {
+            for (Store.Recipient p : people) {
+                double s = SpeechParser.similarity(full, SpeechParser.strip(p.name));
+                if (s <= SpeechParser.NAME_THRESHOLD || s < score) continue;
+                if (s > score) best.clear();
+                score = s;
+                best.add(p);
+            }
+        }
+        return distinct(best);
+    }
+
+    private static List<Store.Recipient> distinct(List<Store.Recipient> in) {
+        List<Store.Recipient> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Store.Recipient r : in) {
+            String n = mobile(r.number);
+            if (seen.add(n == null ? r.number : n)) out.add(r);
+        }
+        return out;
+    }
+
+    /** "몇 번이에요?"에 대한 대답. 못 알아들으면 -1. */
+    static int choice(List<String> heard, List<Store.Recipient> people) {
+        String[] words = {"1|일|첫|하나", "2|이|두|둘", "3|삼|세|셋", "4|사|네(?=번)|넷"};
+        for (String h : heard) {
+            if (h == null) continue;
+            String t = SpeechParser.strip(h);
+            for (int i = 0; i < Math.min(words.length, people.size()); i++) {
+                if (t.matches("(?:" + words[i] + ")(?:번째|번|째)?(?:이요|요|이야|이에요|입니다|으로|로)?")) return i;
+            }
+            int byName = -1;
+            for (int i = 0; i < people.size(); i++) {
+                if (!SpeechParser.strip(people.get(i).name).equals(t)) continue;
+                byName = byName == -1 ? i : -2;
+            }
+            if (byName >= 0) return byName;
+        }
+        return -1;
+    }
+
+    static String digits(String s) {
+        StringBuilder out = new StringBuilder();
+        for (char c : s.toCharArray()) {
+            int i = "공일이삼사오육칠팔구".indexOf(c);
+            if (c >= '0' && c <= '9') out.append(c);
+            else if (c == '영') out.append('0');
+            else if (c == '륙') out.append('6');
+            else if (i >= 0) out.append(i);
+        }
+        return out.toString();
+    }
+
+    /** 문자를 받을 수 있는 휴대전화 번호면 숫자만 남겨 돌려주고, 아니면 null. */
+    static String mobile(String number) {
+        String d = number.replaceAll("[^0-9+]", "").replaceFirst("^(?:\\+|00)820?", "0");
+        return d.matches("01[016789][0-9]{7,8}") ? d : null;
+    }
+
+    static String pretty(String d) {
+        return d.substring(0, 3) + "-" + d.substring(3, d.length() - 4) + "-" + d.substring(d.length() - 4);
+    }
+
+    /** 번호로 부른 사람은 숫자를 하나씩 읽는다. */
+    static String say(Store.Recipient r) {
+        return r.name.equals(r.number) || r.name.matches("01[0-9]-[0-9]{3,4}-[0-9]{4}") ? sayDigits(r.name) : r.name;
+    }
+
+    static String sayDigits(String s) {
+        StringBuilder out = new StringBuilder();
+        for (char c : s.toCharArray()) {
+            if (c >= '0' && c <= '9') out.append("공일이삼사오육칠팔구".charAt(c - '0'));
+            else if (c == '-') out.append(", ");
+        }
+        return out.toString();
+    }
+
+    static List<Store.Recipient> contacts(ContentResolver resolver) {
+        List<Store.Recipient> out = new ArrayList<>();
+        try (Cursor c = resolver.query(Phone.CONTENT_URI,
+                new String[] {Phone.DISPLAY_NAME, Phone.NUMBER}, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String name = c.getString(0);
+                String number = c.getString(1) == null ? null : mobile(c.getString(1));
+                if (name != null && !name.trim().isEmpty() && number != null) {
+                    out.add(new Store.Recipient(name.trim(), number));
+                }
+            }
+        }
+        return out;
+    }
+}

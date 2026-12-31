@@ -27,6 +27,8 @@ final class Store {
     final List<String> phrases = new ArrayList<>();
     int selected;
     boolean keepScreenOn;
+    /** 연락처 권한은 없어도 쓸 수 있으므로 한 번만 묻는다. */
+    boolean askedContacts;
     /** 비어 있으면 Claude를 쓰지 않는다. */
     String claudeKey;
 
@@ -35,6 +37,7 @@ final class Store {
     Store(Context c) {
         prefs = c.getSharedPreferences("store", Context.MODE_PRIVATE);
         keepScreenOn = prefs.getBoolean("keepScreenOn", false);
+        askedContacts = prefs.getBoolean("askedContacts", false);
         claudeKey = prefs.getString("claudeKey", "");
         try {
             JSONArray r = new JSONArray(prefs.getString("recipients", "[]"));
@@ -84,6 +87,7 @@ final class Store {
                     .putString("phrases", new JSONArray(phrases).toString())
                     .putInt("selected", selected)
                     .putBoolean("keepScreenOn", keepScreenOn)
+                    .putBoolean("askedContacts", askedContacts)
                     .putString("claudeKey", claudeKey)
                     .apply();
         } catch (JSONException e) {

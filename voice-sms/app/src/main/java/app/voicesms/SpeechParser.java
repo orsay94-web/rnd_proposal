@@ -18,17 +18,24 @@ final class SpeechParser {
         /** 말에서 받는 사람을 찾지 못했으면 -1. */
         final int recipient;
         final String text;
+        /** 목록에 없는 사람을 불렀을 때 그 이름. */
+        final String called;
 
         Result(int recipient, String text) {
+            this(recipient, text, null);
+        }
+
+        Result(int recipient, String text, String called) {
             this.recipient = recipient;
             this.text = text;
+            this.called = called;
         }
     }
 
-    private static final Pattern TO = Pattern.compile("^(.{1,12}?)\\s*(?:한테|에게|께)\\s*(.*)$");
+    static final Pattern TO = Pattern.compile("^(.{1,12}?)\\s*(?:한테|에게|께)\\s*(.*)$");
     private static final String SEND = "(?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?[.!]?$";
     /** 앱에 하는 지시. "사진 보내 줘"처럼 상대에게 하는 말은 남긴다. */
-    private static final Pattern COMMAND = Pattern.compile(
+    static final Pattern COMMAND = Pattern.compile(
             "(?:^|\\s*(?:문자|메시지|메세지)(?:로|를|좀)?|(?<=[라다냐자]고))\\s*" + SEND);
     private static final Pattern LOOSE_COMMAND = Pattern.compile("\\s*(?:문자|메시지|메세지)?\\s*" + SEND);
     private static final Pattern NO = Pattern.compile(
