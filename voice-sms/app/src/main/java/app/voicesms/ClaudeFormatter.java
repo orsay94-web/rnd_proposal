@@ -8,21 +8,31 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.CRC32;
 
 /**
  * 음성인식 후보를 Claude에게 보내 받는 사람과 문자 내용으로 정리한다. 전화번호는 보내지 않는다.
- * 인하대 안뇽 GPT(FactChat)의 API Gateway를 쓴다. Anthropic Messages API와 형식이 같다.
+ * 인하대 안뇽 GPT(베이즈)의 API Gateway를 쓴다. Anthropic Messages API와 형식이 같다.
  * 문서: https://docs.mindlogic.ai/docs/inha-ac/api-gateway/reference/messages-api
  */
 final class ClaudeFormatter {
     static final String MODEL = "claude-haiku-5-5";
-    static String endpoint = "https://factchat-cloud.mindlogic.ai/v1/gateway/claude/v1/messages/";
+    /** 베이즈 서버는 둘로 나뉘어 있고, 키는 발급한 서버에서만 통한다. 인하대는 NCP 쪽이다. */
+    static final String NCP = "https://api.baze.co";
+    static final String AWS = "https://factchat-cloud.mindlogic.ai";
+    /** 시험용 주소. 앱에서는 쓰지 않는다. */
+    static String testEndpoint;
+
+    /** "baze_" + 32자 + 서버 이름을 섞어 계산한 확인용 6자. 공식 CLI(@mindlogic-ai/baze)의 keys.js와 같은 규칙이다. */
+    private static final Pattern TAGGED = Pattern.compile("(baze_[0-9A-Za-z]{32})([0-9A-Za-z]{6})");
+    private static final String BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
     private static final String SYSTEM = "운전 중인 사용자가 말한 내용을 휴대폰 문자로 정리한다.\n"
             + "입력은 JSON이다. heard는 같은 말을 음성인식기가 받아 적은 후보들로, 틀린 단어가 섞여 있다. "
@@ -43,6 +53,10 @@ final class ClaudeFormatter {
             super("HTTP " + status + " " + body);
             this.status = status;
             this.body = body;
+        }
+
+        String shortMessage() {
+            return getMessage().substring(0, Math.min(200, getMessage().length()));
         }
     }
 
@@ -66,8 +80,33 @@ final class ClaudeFormatter {
         return pasted.replaceFirst("(?i)^\\W*bearer\\s+", "").replaceAll("[^\\x21-\\x7E]|[\"'`]", "");
     }
 
+    private static boolean issuedBy(String deployment, String key) {
+        Matcher m = TAGGED.matcher(key);
+        if (!m.matches()) return false;
+        CRC32 crc = new CRC32();
+        crc.update((deployment + ":" + m.group(1)).getBytes(StandardCharsets.UTF_8));
+        long value = crc.getValue();
+        StringBuilder tag = new StringBuilder();
+        for (int i = 0; i < 6; i++, value /= 62) tag.insert(0, BASE62.charAt((int) (value % 62)));
+        return tag.toString().equals(m.group(2));
+    }
+
+    static String server(String key) {
+        return issuedBy("aws", key) ? AWS : NCP;
+    }
+
+    /** 서버가 키를 모른다고 할 때 그 이유를 키 모양에서 찾는다. */
+    private static String unknownKey(String key, HttpException e) {
+        if (issuedBy("ncp", key) || issuedBy("aws", key)) {
+            return "키는 온전한데 서버가 거절했어요. (" + URI.create(server(key)).getHost() + ", " + e.shortMessage() + ")";
+        }
+        if (issuedBy("opm", key)) return "별도로 설치된 서버의 키라서 이 앱에서는 쓸 수 없어요.";
+        if (key.startsWith("baze_")) return "키가 잘못 복사됐어요. 전체를 다시 복사해 주세요.";
+        return "서버에 없는 키예요. (" + e.shortMessage() + ")";
+    }
+
     /** 키를 저장할 때 보여 줄 자세한 원인. 문서의 401, 403 설명을 따른다. */
-    static String detail(Exception e) {
+    static String detail(Exception e, String key) {
         if (badAnswer(e)) return "연결은 됐지만 서버가 예상과 다른 답을 보냈어요. (" + e.getMessage() + ")";
         if (!(e instanceof HttpException)) return "인터넷 연결을 확인해 주세요.";
         HttpException h = (HttpException) e;
@@ -82,9 +121,9 @@ final class ClaudeFormatter {
             case "expired": return "만료된 키예요. 재발급하거나 새 키를 만들어 주세요.";
             default:
         }
-        if (h.status == 401) return "서버에 없는 키예요. 키 전체를 다시 복사해 주세요.";
+        if (h.status == 401) return unknownKey(key, h);
         if (h.body.contains("8016")) return "이 네트워크에서는 쓸 수 없는 키예요. 와이파이나 LTE로 바꿔 보세요.";
-        return "서버 응답: " + h.getMessage().substring(0, Math.min(200, h.getMessage().length()));
+        return "서버 응답: " + h.shortMessage();
     }
 
     static String reason(Exception e) {
@@ -114,7 +153,8 @@ final class ClaudeFormatter {
 
     private static SpeechParser.Result call(String key, JSONObject body, List<String> names)
             throws IOException, JSONException {
-        HttpURLConnection c = (HttpURLConnection) new URL(endpoint).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(
+                testEndpoint != null ? testEndpoint : server(key) + "/v1/gateway/claude/v1/messages/").openConnection();
         try {
             c.setConnectTimeout(4_000);
             c.setReadTimeout(10_000);

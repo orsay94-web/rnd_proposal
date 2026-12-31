@@ -752,7 +752,7 @@ public class MainActivity extends Activity {
                 ClaudeFormatter.format(key, Arrays.asList("지금 가고 있어"), new ArrayList<>(), new ArrayList<>());
             } catch (IOException | JSONException | RuntimeException e) {
                 Log.e("VoiceSms", "claude check failed", e);
-                failure = ClaudeFormatter.detail(e);
+                failure = ClaudeFormatter.detail(e, key);
             }
             String problem = failure;
             main.post(() -> {

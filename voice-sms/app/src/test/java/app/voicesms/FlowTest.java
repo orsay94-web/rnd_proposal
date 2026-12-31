@@ -185,7 +185,7 @@ public class FlowTest {
         server = new MockWebServer();
         server.enqueue(new MockResponse().setResponseCode(status).setBody(body.toString()));
         server.start();
-        ClaudeFormatter.endpoint = server.url("/").toString();
+        ClaudeFormatter.testEndpoint = server.url("/").toString();
         Store s = new Store(app);
         s.claudeKey = "test-key";
         s.save();
@@ -243,11 +243,25 @@ public class FlowTest {
     @Test public void 키_오류의_원인을_구분한다() {
         assertEquals("abc-123", ClaudeFormatter.cleanKey(" Bearer abc-\n1\u200b23\u00a0\""));
         assertTrue(ClaudeFormatter.detail(new ClaudeFormatter.HttpException(401,
-                "{\"detail\":{\"data\":{\"reason\":\"expired\"}}}")).startsWith("만료된"));
+                "{\"detail\":{\"data\":{\"reason\":\"expired\"}}}"), "k").startsWith("만료된"));
         assertTrue(ClaudeFormatter.detail(new ClaudeFormatter.HttpException(401,
-                "{\"detail\":\"Invalid API key\"}")).startsWith("서버에 없는"));
+                "{\"detail\":\"Invalid API key\"}"), "k").startsWith("서버에 없는"));
         assertTrue(ClaudeFormatter.detail(new ClaudeFormatter.HttpException(403,
-                "{\"detail\":{\"code\":8016}}")).startsWith("이 네트워크"));
+                "{\"detail\":{\"code\":8016}}"), "k").startsWith("이 네트워크"));
+    }
+
+    /** 시험용 키는 공식 CLI의 규칙으로 만든 가짜다. */
+    @Test public void 키를_발급한_서버로_보낸다() {
+        String aws = "baze_0123456789abcdefABCDEF01234567893Taxzr";
+        String ncp = "baze_0123456789abcdefABCDEF01234567892gQ1NV";
+        String opm = "baze_0123456789abcdefABCDEF01234567890bxiPD";
+        assertEquals("https://factchat-cloud.mindlogic.ai", ClaudeFormatter.server(aws));
+        assertEquals("https://api.baze.co", ClaudeFormatter.server(ncp));
+        assertEquals("https://api.baze.co", ClaudeFormatter.server("0123456789abcdefABCDEF0123456789"));
+        ClaudeFormatter.HttpException e = new ClaudeFormatter.HttpException(401, "Invalid API key");
+        assertTrue(ClaudeFormatter.detail(e, ncp).startsWith("키는 온전한데"));
+        assertTrue(ClaudeFormatter.detail(e, opm).startsWith("별도로 설치된"));
+        assertTrue(ClaudeFormatter.detail(e, ncp.substring(0, 42)).startsWith("키가 잘못 복사"));
     }
 
     @Test public void 목록에_없는_사람이면_보내지_않는다() throws Exception {
@@ -299,7 +313,7 @@ public class FlowTest {
             ClaudeFormatter.format("k", Arrays.asList("a"), new ArrayList<>(), new ArrayList<>());
             fail();
         } catch (java.io.IOException e) {
-            assertTrue(ClaudeFormatter.detail(e).startsWith("연결은 됐지만"));
+            assertTrue(ClaudeFormatter.detail(e, "k").startsWith("연결은 됐지만"));
             assertEquals("Claude의 답을 읽지 못해서", ClaudeFormatter.reason(e));
         }
     }
