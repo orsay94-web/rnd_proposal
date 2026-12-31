@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'app.voicesms'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.voicesms'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+    buildTypes {
+        // 개인 설치용이라 디버그 키로 서명한다. 스토어에 올리려면 별도 키가 필요하다.
+        release { signingConfig signingConfigs.debug }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    testOptions { unitTests { includeAndroidResources = true } }
+}
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.18.1'
+}

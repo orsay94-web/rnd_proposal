@@ -1,0 +1,89 @@
+package app.voicesms;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/** 받는 사람과 문구를 폰 안에만 저장한다. */
+final class Store {
+    static final class Recipient {
+        final String name;
+        final String number;
+
+        Recipient(String name, String number) {
+            this.name = name;
+            this.number = number;
+        }
+    }
+
+    final List<Recipient> recipients = new ArrayList<>();
+    final List<String> phrases = new ArrayList<>();
+    int selected;
+    boolean keepScreenOn;
+
+    private final SharedPreferences prefs;
+
+    Store(Context c) {
+        prefs = c.getSharedPreferences("store", Context.MODE_PRIVATE);
+        keepScreenOn = prefs.getBoolean("keepScreenOn", false);
+        try {
+            JSONArray r = new JSONArray(prefs.getString("recipients", "[]"));
+            for (int i = 0; i < r.length(); i++) {
+                JSONObject o = r.getJSONObject(i);
+                recipients.add(new Recipient(o.getString("name"), o.getString("number")));
+            }
+            String saved = prefs.getString("phrases", null);
+            if (saved == null) {
+                phrases.addAll(Arrays.asList(
+                        "지금 출발해", "도착했어", "10분 늦어", "운전 중이야. 이따 연락할게", "어디야?", "전화해 줘"));
+            } else {
+                JSONArray p = new JSONArray(saved);
+                for (int i = 0; i < p.length(); i++) phrases.add(p.getString(i));
+            }
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        selected = Math.max(0, Math.min(prefs.getInt("selected", 0), recipients.size() - 1));
+    }
+
+    Recipient current() {
+        return recipients.isEmpty() ? null : recipients.get(selected);
+    }
+
+    List<String> names() {
+        List<String> out = new ArrayList<>();
+        for (Recipient r : recipients) out.add(r.name);
+        return out;
+    }
+
+    void removeRecipient(int i) {
+        recipients.remove(i);
+        if (i < selected) selected--;
+        selected = Math.max(0, Math.min(selected, recipients.size() - 1));
+        save();
+    }
+
+    void save() {
+        try {
+            JSONArray r = new JSONArray();
+            for (Recipient x : recipients) {
+                r.put(new JSONObject().put("name", x.name).put("number", x.number));
+            }
+            prefs.edit()
+                    .putString("recipients", r.toString())
+                    .putString("phrases", new JSONArray(phrases).toString())
+                    .putInt("selected", selected)
+                    .putBoolean("keepScreenOn", keepScreenOn)
+                    .apply();
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

@@ -1,0 +1,180 @@
+package app.voicesms;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.Application;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.os.Bundle;
+import android.os.Looper;
+import android.speech.RecognitionService;
+import android.speech.SpeechRecognizer;
+import android.telephony.SmsManager;
+import android.view.View;
+import android.widget.TextView;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowSmsManager;
+import org.robolectric.shadows.ShadowSpeechRecognizer;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
+
+@RunWith(RobolectricTestRunner.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = 35, shadows = FlowTest.FakeSms.class, qualifiers = "ko-w400dp-h860dp-xhdpi")
+public class FlowTest {
+    /** 시험 환경에는 통신사 문자 서비스가 없어 나누기만 대신한다. */
+    @Implements(SmsManager.class)
+    public static class FakeSms extends ShadowSmsManager {
+        @Implementation
+        protected ArrayList<String> divideMessage(String text) {
+            return new ArrayList<>(Arrays.asList(text));
+        }
+    }
+
+    private Application app;
+    private ActivityController<MainActivity> controller;
+    private MainActivity activity;
+
+    @Before public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        shadowOf(app).grantPermissions(Manifest.permission.SEND_SMS, Manifest.permission.RECORD_AUDIO);
+        ComponentName svc = new ComponentName(app, "FakeRecognizer");
+        shadowOf(app.getPackageManager()).addServiceIfNotPresent(svc);
+        try {
+            shadowOf(app.getPackageManager()).addIntentFilterForService(
+                    svc, new IntentFilter(RecognitionService.SERVICE_INTERFACE));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        Store s = new Store(app);
+        s.recipients.add(new Store.Recipient("엄마", "01000000001"));
+        s.recipients.add(new Store.Recipient("김민수", "01000000002"));
+        s.save();
+        controller = Robolectric.buildActivity(MainActivity.class).setup();
+        activity = controller.get();
+    }
+
+    private ShadowSmsManager.TextMultipartParams sent() {
+        ShadowSmsManager sms = Shadow.extract(activity.getSystemService(SmsManager.class));
+        return sms.getLastSentMultipartTextMessageParams();
+    }
+
+    private void wait(int ms) {
+        shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS);
+    }
+
+    private void hear(String... words) {
+        wait(400);
+        Bundle b = new Bundle();
+        b.putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, new ArrayList<>(Arrays.asList(words)));
+        shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).triggerOnResults(b);
+        wait(0);
+    }
+
+    private String state() {
+        return ((TextView) activity.findViewById(R.id.state)).getText().toString();
+    }
+
+    private void shot(String name) throws Exception {
+        View v = activity.getWindow().getDecorView();
+        Bitmap b = Bitmap.createBitmap(v.getWidth(), v.getHeight(), Bitmap.Config.ARGB_8888);
+        v.draw(new Canvas(b));
+        File dir = new File("build/shots");
+        dir.mkdirs();
+        try (FileOutputStream o = new FileOutputStream(new File(dir, name + ".png"))) {
+            b.compress(Bitmap.CompressFormat.PNG, 100, o);
+        }
+    }
+
+    @Test public void 문구를_누르면_3초_뒤_한_번_보낸다() throws Exception {
+        shot("main");
+        activity.startPhrase("도착했어");
+        wait(1000);
+        shot("countdown");
+        assertNull(sent());
+        activity.startPhrase("어디야?");
+        wait(2100);
+        assertEquals("01000000001", sent().getDestinationAddress());
+        assertEquals(Arrays.asList("도착했어"), sent().getParts());
+        assertEquals("보내는 중", state());
+        sent().getSentIntents().get(0).send(Activity.RESULT_OK);
+        wait(0);
+        assertEquals("보냈어요", state());
+    }
+
+    @Test public void 실패하면_실패라고_알린다() throws Exception {
+        activity.startPhrase("도착했어");
+        wait(3100);
+        sent().getSentIntents().get(0).send(SmsManager.RESULT_ERROR_NO_SERVICE);
+        wait(0);
+        assertEquals("보내지 못했어요", state());
+    }
+
+    @Test public void 취소하거나_화면을_벗어나면_보내지_않는다() {
+        activity.startPhrase("도착했어");
+        wait(2000);
+        activity.findViewById(R.id.cancel).performClick();
+        wait(5000);
+        assertNull(sent());
+        activity.startPhrase("도착했어");
+        controller.pause().stop();
+        wait(5000);
+        assertNull(sent());
+    }
+
+    @Test public void 말하고_보내라고_해야_보낸다() throws Exception {
+        activity.findViewById(R.id.mic).performClick();
+        hear("김민수한테 도착해써");
+        wait(400);
+        shot("confirm");
+        wait(60_000);
+        assertNull(sent());
+        hear("보내");
+        assertEquals("01000000002", sent().getDestinationAddress());
+        assertEquals(Arrays.asList("도착했어"), sent().getParts());
+    }
+
+    @Test public void 거절하거나_대답을_못_들으면_보내지_않는다() {
+        activity.startVoice();
+        hear("도착했어");
+        hear("보내지 마");
+        assertEquals("취소했어요", state());
+        wait(3000);
+        activity.startVoice();
+        hear("도착했어");
+        hear("음");
+        hear("음");
+        assertEquals("대답을 못 들어서 보내지 않았어요", state());
+        assertNull(sent());
+    }
+
+    @Test public void 핸들_버튼은_듣기만_시작한다() {
+        controller.newIntent(new Intent(Intent.ACTION_VOICE_COMMAND));
+        wait(100);
+        assertEquals("듣고 있어요", state());
+        wait(60_000);
+        assertNull(sent());
+    }
+}

@@ -1,0 +1,685 @@
+package app.voicesms;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.ContactsContract.CommonDataKinds.Phone;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.telephony.SmsManager;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Consumer;
+
+public class MainActivity extends Activity {
+    static final int COUNTDOWN_SECONDS = 3;
+    private static final long SEND_TIMEOUT_MS = 30_000;
+    private static final int REQ_CONTACT = 1;
+    private static final int REQ_PERMISSIONS = 2;
+    private static final String ACTION_SENT = "app.voicesms.SENT";
+
+    private static final int BG = 0xFF101418;
+    private static final int CARD = 0xFF222B33;
+    private static final int TEXT = 0xFFF2F5F7;
+    private static final int MUTED = 0xFFA9B4BD;
+    private static final int ACCENT = 0xFF7FD1AE;
+    private static final int DANGER = 0xFFFFB4A9;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Store store;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private SpeechRecognizer recognizer;
+
+    /** 취소하거나 새로 시작할 때마다 바뀐다. 이전 흐름에서 늦게 온 콜백은 이 값이 달라 무시된다. */
+    private int flow;
+    private boolean sending;
+    private int partsLeft;
+    private boolean partFailed;
+    private Store.Recipient target;
+    private String message;
+    private Runnable afterPermission;
+
+    private LinearLayout people;
+    private LinearLayout grid;
+    private View panel;
+    private TextView panelTo;
+    private TextView panelText;
+    private TextView panelState;
+    private TextView sendButton;
+    private TextView cancelButton;
+
+    private final BroadcastReceiver sentReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            if (!sending || i.getIntExtra("flow", -1) != flow) return;
+            if (getResultCode() != RESULT_OK) partFailed = true;
+            if (--partsLeft == 0) {
+                finishFlow(partFailed ? "보내지 못했어요" : "보냈어요");
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        store = new Store(this);
+        buildUi();
+        tts = new TextToSpeech(this, status -> {
+            if (status != TextToSpeech.SUCCESS || tts == null) return;
+            int r = tts.setLanguage(Locale.KOREAN);
+            ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED;
+        });
+        IntentFilter f = new IntentFilter(ACTION_SENT);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(sentReceiver, f, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(sentReceiver, f);
+        if (state == null) handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        handleIntent(i);
+    }
+
+    private void handleIntent(Intent i) {
+        // onPause/onResume 전환이 끝난 뒤에 시작한다.
+        if (Intent.ACTION_VOICE_COMMAND.equals(i.getAction())) main.post(this::startVoice);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // 화면을 벗어나면 아직 보내지 않은 문자는 취소한다. 이미 전송 중이면 결과를 기다린다.
+        if (!sending) cancelFlow();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        main.removeCallbacksAndMessages(null);
+        flow++;
+        stopListening();
+        unregisterReceiver(sentReceiver);
+        tts.shutdown();
+        tts = null;
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (panel.getVisibility() == View.VISIBLE) {
+            if (!sending) cancelFlow();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    // ---- 보내기 흐름 ----
+
+    /** 문구 버튼: 읽어 주면서 3초를 센 뒤 보낸다. */
+    void startPhrase(String phrase) {
+        if (busy() || !ready(() -> startPhrase(phrase), Manifest.permission.SEND_SMS)) return;
+        int f = begin(store.current(), phrase);
+        sendButton.setVisibility(View.VISIBLE);
+        speak(target.name + "에게. " + phrase, null);
+        countdown(f, COUNTDOWN_SECONDS);
+    }
+
+    private void countdown(int f, int left) {
+        if (f != flow) return;
+        if (left == 0) {
+            send();
+            return;
+        }
+        panelState.setText(left + "초 뒤 보냅니다");
+        main.postDelayed(() -> countdown(f, left - 1), 1000);
+    }
+
+    /** 말하기 버튼: 듣고, 읽어 주고, "보내"라는 대답을 들어야 보낸다. */
+    void startVoice() {
+        if (busy() || !ready(this::startVoice,
+                Manifest.permission.SEND_SMS, Manifest.permission.RECORD_AUDIO)) return;
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("이 폰에서 음성인식을 찾지 못했어요. 구글 앱이 켜져 있는지 확인해 주세요.");
+            return;
+        }
+        int f = begin(store.current(), "");
+        listenForMessage(f);
+    }
+
+    private void listenForMessage(int f) {
+        message = "";
+        panelText.setText("");
+        sendButton.setVisibility(View.GONE);
+        panelState.setText("듣고 있어요");
+        listen(f, heard -> {
+            SpeechParser.Result r = SpeechParser.parse(heard, store.names(), store.phrases);
+            if (r == null) {
+                finishFlow("잘 못 들었어요. 보내지 않았어요");
+                return;
+            }
+            if (r.recipient >= 0) target = store.recipients.get(r.recipient);
+            message = r.text;
+            panelTo.setText(target.name + "에게");
+            panelText.setText(message);
+            sendButton.setVisibility(View.VISIBLE);
+            confirm(f, target.name + "에게. " + message + ". 보낼까요?", true);
+        });
+    }
+
+    private void confirm(int f, String prompt, boolean mayAskAgain) {
+        panelState.setText("보낼까요?");
+        speak(prompt, () -> {
+            if (f != flow || sending) return;
+            panelState.setText("\"보내\" 또는 \"취소\"라고 말하세요");
+            listen(f, heard -> {
+                switch (SpeechParser.answer(heard)) {
+                    case YES:
+                        send();
+                        break;
+                    case NO:
+                        finishFlow("취소했어요");
+                        break;
+                    case RETRY:
+                        listenForMessage(f);
+                        break;
+                    default:
+                        if (mayAskAgain) confirm(f, "보내, 또는 취소라고 말해 주세요", false);
+                        else finishFlow("대답을 못 들어서 보내지 않았어요");
+                }
+            });
+        });
+    }
+
+    private boolean busy() {
+        return panel.getVisibility() == View.VISIBLE;
+    }
+
+    private int begin(Store.Recipient to, String text) {
+        flow++;
+        target = to;
+        message = text;
+        panelTo.setText(to.name + "에게");
+        panelText.setText(text);
+        cancelButton.setVisibility(View.VISIBLE);
+        panel.setVisibility(View.VISIBLE);
+        applyScreenOn();
+        return flow;
+    }
+
+    private void send() {
+        if (sending || !busy() || message.isEmpty()) return;
+        int f = ++flow;
+        sending = true;
+        stopListening();
+        if (ttsReady) tts.stop();
+        sendButton.setVisibility(View.GONE);
+        cancelButton.setVisibility(View.GONE);
+        panelState.setText("보내는 중");
+        try {
+            SmsManager sms = Build.VERSION.SDK_INT >= 31
+                    ? getSystemService(SmsManager.class) : SmsManager.getDefault();
+            ArrayList<String> parts = sms.divideMessage(message);
+            partsLeft = parts.size();
+            partFailed = false;
+            ArrayList<PendingIntent> sent = new ArrayList<>();
+            for (int i = 0; i < parts.size(); i++) {
+                Intent done = new Intent(ACTION_SENT).setPackage(getPackageName()).putExtra("flow", f);
+                sent.add(PendingIntent.getBroadcast(this, i, done,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            }
+            sms.sendMultipartTextMessage(target.number, null, parts, sent, null);
+        } catch (RuntimeException e) {
+            Log.e("VoiceSms", "send failed", e);
+            finishFlow("보내지 못했어요");
+            return;
+        }
+        // 결과가 안 오면 보냈는지 알 수 없다. 두 번 보내지 않도록 다시 시도하지 않는다.
+        main.postDelayed(() -> {
+            if (f == flow && sending) finishFlow("보냈는지 확인하지 못했어요. 문자 앱에서 확인해 주세요");
+        }, SEND_TIMEOUT_MS);
+    }
+
+    private void finishFlow(String result) {
+        int f = ++flow;
+        sending = false;
+        stopListening();
+        sendButton.setVisibility(View.GONE);
+        cancelButton.setVisibility(View.GONE);
+        panelState.setText(result);
+        speak(result, null);
+        main.postDelayed(() -> {
+            if (f == flow) hidePanel();
+        }, 2500);
+    }
+
+    private void cancelFlow() {
+        flow++;
+        stopListening();
+        if (ttsReady) tts.stop();
+        hidePanel();
+    }
+
+    private void hidePanel() {
+        panel.setVisibility(View.GONE);
+        applyScreenOn();
+    }
+
+    // ---- 말하기와 듣기 ----
+
+    private void speak(String text, Runnable then) {
+        int f = flow;
+        if (!ttsReady) {
+            if (then != null) main.postDelayed(then, 300);
+            return;
+        }
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) {}
+
+            @Override public void onDone(String id) {
+                if (then != null && id.equals("u" + f)) main.post(then);
+            }
+
+            @Override public void onError(String id) {
+                onDone(id);
+            }
+        });
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "u" + f);
+    }
+
+    /** 결과는 빈 목록일 수 있다(못 들음). */
+    private void listen(int f, Consumer<List<String>> onHeard) {
+        stopListening();
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        recognizer.setRecognitionListener(new RecognitionListener() {
+            private boolean done;
+
+            private void finish(List<String> heard) {
+                if (done || f != flow) return;
+                done = true;
+                stopListening();
+                onHeard.accept(heard);
+            }
+
+            @Override public void onResults(Bundle b) {
+                List<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                finish(r == null ? new ArrayList<>() : r);
+            }
+
+            @Override public void onError(int error) {
+                if (done || f != flow) return;
+                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                    finish(new ArrayList<>());
+                    return;
+                }
+                done = true;
+                finishFlow(error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                        ? "인터넷이 불안정해서 보내지 않았어요"
+                        : "음성인식 오류로 보내지 않았어요 (" + error + ")");
+            }
+
+            @Override public void onPartialResults(Bundle b) {
+                List<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                if (!done && f == flow && message.isEmpty() && r != null && !r.isEmpty()) {
+                    panelText.setText(r.get(0));
+                }
+            }
+
+            @Override public void onReadyForSpeech(Bundle b) {}
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float v) {}
+            @Override public void onBufferReceived(byte[] b) {}
+            @Override public void onEndOfSpeech() {}
+            @Override public void onEvent(int t, Bundle b) {}
+        });
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+        if (Build.VERSION.SDK_INT >= 33) {
+            // 등록한 이름과 문구를 알려 주면 그쪽으로 더 잘 알아듣는다(지원하는 인식기에서만).
+            ArrayList<String> hints = new ArrayList<>(store.names());
+            hints.addAll(store.phrases);
+            hints.addAll(Arrays.asList("보내", "취소", "다시"));
+            i.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, hints);
+        }
+        recognizer.startListening(i);
+    }
+
+    private void stopListening() {
+        if (recognizer != null) {
+            recognizer.destroy();
+            recognizer = null;
+        }
+    }
+
+    // ---- 준비: 받는 사람과 권한 ----
+
+    private boolean ready(Runnable retry, String... permissions) {
+        if (store.current() == null) {
+            toast("먼저 받는 사람을 추가해 주세요");
+            return false;
+        }
+        List<String> missing = new ArrayList<>();
+        for (String p : permissions) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
+        }
+        if (missing.isEmpty()) return true;
+        afterPermission = retry;
+        requestPermissions(missing.toArray(new String[0]), REQ_PERMISSIONS);
+        return false;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        Runnable next = afterPermission;
+        afterPermission = null;
+        if (req != REQ_PERMISSIONS || next == null) return;
+        boolean ok = results.length > 0;
+        for (int r : results) ok &= r == PackageManager.PERMISSION_GRANTED;
+        if (ok) {
+            next.run();
+        } else {
+            new AlertDialog.Builder(this)
+                    .setTitle("권한이 필요해요")
+                    .setMessage("폰 설정 > 애플리케이션 > 말로 문자 > 권한에서 SMS와 마이크를 허용해 주세요.\n\n"
+                            + "허용이 막혀 있으면 같은 화면 오른쪽 위 ⋮에서 '제한된 설정 허용'을 먼저 누르세요.")
+                    .setPositiveButton("확인", null)
+                    .show();
+        }
+    }
+
+    private void pickContact() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_PICK, Phone.CONTENT_URI), REQ_CONTACT);
+        } catch (ActivityNotFoundException e) {
+            toast("연락처 앱을 찾지 못했어요");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int result, Intent data) {
+        super.onActivityResult(req, result, data);
+        if (req != REQ_CONTACT || result != RESULT_OK || data == null || data.getData() == null) return;
+        try (Cursor c = getContentResolver().query(data.getData(),
+                new String[] {Phone.DISPLAY_NAME, Phone.NUMBER}, null, null, null)) {
+            if (c == null || !c.moveToFirst() || c.getString(1) == null) {
+                toast("번호를 읽지 못했어요");
+                return;
+            }
+            String number = c.getString(1);
+            String name = c.getString(0) == null ? number : c.getString(0).trim();
+            if (store.names().contains(name)) {
+                toast("이름이 같은 사람이 이미 있어요");
+                return;
+            }
+            store.recipients.add(new Store.Recipient(name, number));
+            store.selected = store.recipients.size() - 1;
+            store.save();
+            refresh();
+        }
+    }
+
+    // ---- 화면 ----
+
+    private void buildUi() {
+        LinearLayout root = column();
+        root.setPadding(dp(16), dp(12), dp(16), dp(16));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(label("받는 사람", 16, MUTED), new LinearLayout.LayoutParams(0, -2, 1));
+        CheckBox keep = new CheckBox(this);
+        keep.setText("화면 켜 두기");
+        keep.setTextColor(MUTED);
+        keep.setTextSize(16);
+        keep.setMinHeight(dp(48));
+        keep.setChecked(store.keepScreenOn);
+        keep.setOnCheckedChangeListener((v, on) -> {
+            store.keepScreenOn = on;
+            store.save();
+            applyScreenOn();
+        });
+        top.addView(keep);
+        root.addView(top);
+
+        people = new LinearLayout(this);
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.addView(people);
+        root.addView(hs);
+
+        grid = column();
+        ScrollView sv = new ScrollView(this);
+        sv.addView(grid);
+        LinearLayout.LayoutParams fill = new LinearLayout.LayoutParams(-1, 0, 1);
+        fill.setMargins(0, dp(12), 0, dp(12));
+        root.addView(sv, fill);
+
+        TextView mic = button("누르고 말하기", 26, ACCENT, BG);
+        mic.setId(R.id.mic);
+        mic.setOnClickListener(v -> startVoice());
+        root.addView(mic, new LinearLayout.LayoutParams(-1, dp(104)));
+
+        LinearLayout p = column();
+        p.setBackgroundColor(BG);
+        p.setPadding(dp(24), dp(24), dp(24), dp(24));
+        p.setClickable(true);
+        panelTo = label("", 24, ACCENT);
+        panelText = label("", 38, TEXT);
+        panelText.setMaxLines(6);
+        panelState = label("", 22, MUTED);
+        panelState.setId(R.id.state);
+        panelState.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        p.addView(panelTo);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, 0, 1);
+        tp.setMargins(0, dp(12), 0, dp(12));
+        p.addView(panelText, tp);
+        p.addView(panelState);
+        sendButton = button("지금 보내기", 24, ACCENT, BG);
+        sendButton.setId(R.id.send);
+        sendButton.setOnClickListener(v -> send());
+        cancelButton = button("취소", 28, DANGER, BG);
+        cancelButton.setId(R.id.cancel);
+        cancelButton.setOnClickListener(v -> cancelFlow());
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(84));
+        bp.topMargin = dp(16);
+        p.addView(sendButton, bp);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, dp(120));
+        cp.topMargin = dp(16);
+        p.addView(cancelButton, cp);
+        panel = p;
+        panel.setVisibility(View.GONE);
+
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(BG);
+        frame.addView(root);
+        frame.addView(panel);
+        frame.setOnApplyWindowInsetsListener((v, in) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets b = in.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                v.setPadding(b.left, b.top, b.right, b.bottom);
+            } else {
+                v.setPadding(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(),
+                        in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+            }
+            return in;
+        });
+        setContentView(frame);
+        applyScreenOn();
+        refresh();
+    }
+
+    private void refresh() {
+        people.removeAllViews();
+        for (int i = 0; i < store.recipients.size(); i++) {
+            int index = i;
+            boolean on = i == store.selected;
+            String name = store.recipients.get(i).name;
+            TextView chip = button(name, 20, on ? ACCENT : CARD, on ? BG : TEXT);
+            chip.setSelected(on);
+            chip.setOnClickListener(v -> {
+                store.selected = index;
+                store.save();
+                refresh();
+            });
+            chip.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(this)
+                        .setMessage(name + "을(를) 목록에서 뺄까요? 연락처는 그대로 남아요.")
+                        .setPositiveButton("빼기", (d, w) -> {
+                            store.removeRecipient(index);
+                            refresh();
+                        })
+                        .setNegativeButton("닫기", null)
+                        .show();
+                return true;
+            });
+            addChip(chip);
+        }
+        TextView add = button("+ 추가", 20, CARD, MUTED);
+        add.setOnClickListener(v -> pickContact());
+        addChip(add);
+
+        grid.removeAllViews();
+        LinearLayout row = null;
+        for (int i = 0; i <= store.phrases.size(); i++) {
+            if (i % 2 == 0) {
+                row = new LinearLayout(this);
+                grid.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+            TextView b;
+            if (i < store.phrases.size()) {
+                int index = i;
+                String phrase = store.phrases.get(i);
+                b = button(phrase, 21, CARD, TEXT);
+                b.setOnClickListener(v -> startPhrase(phrase));
+                b.setOnLongClickListener(v -> {
+                    editPhrase(index);
+                    return true;
+                });
+            } else {
+                b = button("+ 문구", 21, CARD, MUTED);
+                b.setOnClickListener(v -> editPhrase(-1));
+            }
+            b.setMinHeight(dp(92));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
+            lp.setMargins(i % 2 == 0 ? 0 : dp(5), dp(5), i % 2 == 0 ? dp(5) : 0, dp(5));
+            row.addView(b, lp);
+        }
+        if (store.phrases.size() % 2 == 0) row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+    }
+
+    private void addChip(TextView chip) {
+        chip.setMinWidth(dp(96));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(64));
+        lp.rightMargin = dp(10);
+        people.addView(chip, lp);
+    }
+
+    private void editPhrase(int index) {
+        EditText input = new EditText(this);
+        if (index >= 0) input.setText(store.phrases.get(index));
+        input.setHint("예: 주차하고 연락할게");
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(input);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(index >= 0 ? "문구 고치기" : "문구 추가")
+                .setView(box)
+                .setPositiveButton("저장", (d, w) -> {
+                    String t = input.getText().toString().trim();
+                    if (t.isEmpty()) return;
+                    if (index >= 0) store.phrases.set(index, t);
+                    else store.phrases.add(t);
+                    store.save();
+                    refresh();
+                })
+                .setNegativeButton("닫기", null);
+        if (index >= 0) {
+            b.setNeutralButton("삭제", (d, w) -> {
+                store.phrases.remove(index);
+                store.save();
+                refresh();
+            });
+        }
+        b.show();
+    }
+
+    private void applyScreenOn() {
+        if (store.keepScreenOn || busy()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private TextView label(String s, int sp, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        return t;
+    }
+
+    private TextView button(String s, int sp, int bg, int fg) {
+        TextView t = label(s, sp, fg);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(12), dp(8), dp(12), dp(8));
+        t.setClickable(true);
+        t.setFocusable(true);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(bg);
+        shape.setCornerRadius(dp(18));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 255, 255)), shape, null));
+        return t;
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+}

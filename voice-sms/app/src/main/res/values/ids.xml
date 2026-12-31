@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="mic" type="id" />
+    <item name="state" type="id" />
+    <item name="send" type="id" />
+    <item name="cancel" type="id" />
+</resources>
