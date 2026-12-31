@@ -3,6 +3,7 @@ package app.voicesms;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.KeyguardManager;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
@@ -19,6 +20,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.ContactsContract.CommonDataKinds.Phone;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -29,6 +31,7 @@ import android.telephony.SmsManager;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -58,6 +61,7 @@ import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
     static final int COUNTDOWN_SECONDS = 3;
+    private static final long UNLOCK_WAIT_MS = 60_000;
     private static final int MAX_CHOICES = 4;
     private static final long SEND_TIMEOUT_MS = 30_000;
     static final long CLAUDE_TIMEOUT_MS = 10_000;
@@ -99,8 +103,13 @@ public class MainActivity extends Activity {
     private TextView panelTo;
     private TextView panelText;
     private TextView panelState;
+    private TextView panelHeard;
+    private LinearLayout panelPeople;
+    private View panelPicker;
     private TextView sendButton;
     private TextView cancelButton;
+    /** 이때까지 화면이 열리면 듣기 시작한다. 0이면 듣지 않는다. */
+    private long listenUntil;
 
     private final BroadcastReceiver sentReceiver = new BroadcastReceiver() {
         @Override
@@ -145,15 +154,24 @@ public class MainActivity extends Activity {
     }
 
     private void handleIntent(Intent i) {
-        // onPause/onResume 전환이 끝난 뒤에 시작한다.
         // 최근 앱 목록에서 다시 연 것은 말하려고 부른 것이 아니다.
         if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         String a = i.getAction();
         boolean talkNow = i.getComponent() != null && i.getComponent().getClassName().endsWith(".TalkNow");
-        boolean opened = store.listenOnOpen && Intent.ACTION_MAIN.equals(a);
+        boolean opened = store.listenOnOpen && (a == null || Intent.ACTION_MAIN.equals(a));
         if (talkNow || opened || Intent.ACTION_VOICE_COMMAND.equals(a) || Intent.ACTION_ASSIST.equals(a)) {
-            main.post(this::startVoice);
+            listenUntil = SystemClock.elapsedRealtime() + UNLOCK_WAIT_MS;
         }
+    }
+
+    /** 잠긴 채로 불렀으면 잠금을 푼 뒤에 듣기 시작한다. 너무 늦게 풀면 듣지 않는다. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (listenUntil == 0 || getSystemService(KeyguardManager.class).isKeyguardLocked()) return;
+        boolean inTime = SystemClock.elapsedRealtime() < listenUntil;
+        listenUntil = 0;
+        if (inTime) main.post(this::startVoice);
     }
 
     @Override
@@ -226,9 +244,20 @@ public class MainActivity extends Activity {
         message = "";
         panelText.setText("");
         sendButton.setVisibility(View.GONE);
-        panelState.setText("듣고 있어요");
+        panelHeard.setText("");
+        showPicker(true);
         showPartial = true;
-        listen(f, heard -> {
+        listen(f, "듣고 있어요", heard -> {
+            // "막내둥이"처럼 받는 사람만 말했거나 "받는 사람 바꿔 줘"라고 한 경우
+            Addressee c = Addressee.change(heard, store.recipients, contacts());
+            if (c != null && !c.to.isEmpty()) {
+                choose(f, c.to, () -> askContent(f));
+                return;
+            }
+            if (c != null && heard.get(0).trim().matches("(?:받는\\s?사람|수신자).*")) {
+                askWho(f, c.unknown, () -> askContent(f));
+                return;
+            }
             List<String> talk = new ArrayList<>();
             for (String h : heard) {
                 String t = Addressee.withoutTalk(h);
@@ -260,13 +289,15 @@ public class MainActivity extends Activity {
 
     private void askContent(int f) {
         List<Store.Recipient> to = Collections.singletonList(target);
+        message = "";
+        sendButton.setVisibility(View.GONE);
         panelText.setText("");
+        showPicker(!target.kakao);
         panelState.setText("뭐라고 보낼까요?");
         speak(Addressee.say(target) + "에게 " + (target.kakao ? "카톡으로 " : "") + "뭐라고 보낼까요?", () -> {
             if (f != flow) return;
-            panelState.setText("듣고 있어요");
             showPartial = true;
-            listen(f, heard -> {
+            listen(f, "듣고 있어요", heard -> {
                 SpeechParser.Result r = SpeechParser.parse(heard, new ArrayList<>(), store.phrases);
                 if (r == null) finishFlow("잘 못 들었어요. 보내지 않았어요");
                 else if (r.text.matches("취소(?:해|해 ?줘)?[.!]?")) finishFlow("취소했어요");
@@ -291,6 +322,7 @@ public class MainActivity extends Activity {
     private void askClaude(int f, List<String> heard, SpeechParser.Result local,
                            List<Store.Recipient> people, String unknown) {
         panelText.setText(local.text);
+        showPicker(false);
         panelState.setText("Claude가 정리하고 있어요");
         String key = store.claudeKey;
         List<String> names = store.names();
@@ -359,6 +391,7 @@ public class MainActivity extends Activity {
         } else {
             target = people.get(0);
             panelTo.setText(target.name + "에게" + (target.kakao ? " 카톡" : ""));
+            markPicked();
             next.run();
         }
     }
@@ -376,13 +409,14 @@ public class MainActivity extends Activity {
                     .append(sameName ? " 끝번호 " + Addressee.sayDigits(tail) : "").append(". ");
         }
         showPartial = false;
+        showPicker(false);
+        sendButton.setVisibility(View.GONE);
         panelTo.setText("누구에게 보낼까요?");
         panelText.setText(shown.toString().trim());
         panelState.setText("몇 번이에요?");
         speak(said + "몇 번이에요?", () -> {
             if (f != flow) return;
-            panelState.setText("번호를 말하세요");
-            listen(f, heard -> {
+            listen(f, "번호를 말하세요", heard -> {
                 int i = Addressee.choice(heard, people);
                 if (i >= 0) choose(f, Collections.singletonList(people.get(i)), next);
                 else if (SpeechParser.answer(heard) == SpeechParser.Answer.NO) finishFlow("취소했어요");
@@ -392,10 +426,59 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 받는 사람을 다시 묻는다. */
+    private void askWho(int f, String unknown, Runnable next) {
+        showPartial = false;
+        showPicker(false);
+        sendButton.setVisibility(View.GONE);
+        panelTo.setText("누구에게 보낼까요?");
+        panelState.setText("");
+        speak((unknown == null ? "" : unknown + ", 찾지 못했어요. ") + "누구에게 보낼까요?", () -> {
+            if (f != flow) return;
+            listen(f, "이름이나 번호를 말하세요", heard -> {
+                List<Store.Recipient> to = Addressee.who(heard, store.recipients, contacts());
+                if (!to.isEmpty()) choose(f, to, next);
+                else if (SpeechParser.answer(heard) == SpeechParser.Answer.NO) finishFlow("취소했어요");
+                else finishFlow("누구인지 못 들어서 보내지 않았어요");
+            });
+        });
+    }
+
+    /** 듣는 화면에서 받는 사람을 눌러 바꾼다. 이미 받아 적은 내용은 그대로 두고 다시 확인받는다. */
+    private void pick(int index) {
+        if (!active || sending) return;
+        store.selected = index;
+        store.save();
+        refresh();
+        int f = ++flow;
+        stopListening();
+        if (ttsReady) tts.stop();
+        String text = message;
+        choose(f, Collections.singletonList(store.current()), () -> {
+            if (text.isEmpty()) askContent(f);
+            else propose(f, text, "");
+        });
+    }
+
+    private void markPicked() {
+        for (int i = 0; i < panelPeople.getChildCount(); i++) {
+            boolean on = target != null && !target.kakao && store.recipients.get(i).number.equals(target.number);
+            TextView b = (TextView) panelPeople.getChildAt(i);
+            b.setSelected(on);
+            b.setTextColor(on ? BG : TEXT);
+            b.setBackground(background(on ? ACCENT : CARD));
+        }
+    }
+
+    private void showPicker(boolean on) {
+        panelPicker.setVisibility(on && !store.recipients.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
     private void propose(int f, String text, String notice) {
         message = text;
         showPartial = false;
         panelText.setText(message);
+        showPicker(!target.kakao);
         sendButton.setVisibility(View.VISIBLE);
         String warn = target.kakao ? "카톡은 화면에서 직접 골라야 해요. " : "";
         confirm(f, notice + warn + Addressee.say(target) + "에게" + (target.kakao ? " 카톡" : "") + ". "
@@ -424,8 +507,19 @@ public class MainActivity extends Activity {
         panelState.setText("보낼까요?");
         speak(prompt, () -> {
             if (f != flow || sending) return;
-            panelState.setText("\"보내\" 또는 \"취소\"라고 말하세요");
-            listen(f, heard -> {
+            listen(f, "\"보내\" 또는 \"취소\"라고 말하세요", heard -> {
+                Addressee c = Addressee.change(heard, store.recipients, contacts());
+                if (c != null) {
+                    String text = message;
+                    boolean talk = target.kakao;
+                    Runnable next = () -> {
+                        if (talk) target = Store.Recipient.kakao(target.name);
+                        propose(f, text, "");
+                    };
+                    if (c.to.isEmpty()) askWho(f, c.unknown, next);
+                    else choose(f, c.to, next);
+                    return;
+                }
                 switch (SpeechParser.answer(heard)) {
                     case YES:
                         send();
@@ -456,7 +550,10 @@ public class MainActivity extends Activity {
         target = to;
         message = text;
         panelTo.setText(to == null ? "받는 사람을 불러 주세요" : to.name + "에게");
+        markPicked();
         panelText.setText(text);
+        panelHeard.setText("");
+        showPicker(true);
         cancelButton.setVisibility(View.VISIBLE);
         panel.setVisibility(View.VISIBLE);
         applyScreenOn();
@@ -473,6 +570,7 @@ public class MainActivity extends Activity {
         sending = true;
         stopListening();
         if (ttsReady) tts.stop();
+        showPicker(false);
         sendButton.setVisibility(View.GONE);
         cancelButton.setVisibility(View.GONE);
         panelState.setText("보내는 중");
@@ -532,6 +630,7 @@ public class MainActivity extends Activity {
         active = false;
         sending = false;
         stopListening();
+        showPicker(false);
         sendButton.setVisibility(View.GONE);
         cancelButton.setVisibility(View.GONE);
         panelState.setText(result);
@@ -578,9 +677,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 결과는 빈 목록일 수 있다(못 들음). */
-    private void listen(int f, Consumer<List<String>> onHeard) {
+    /** 결과는 빈 목록일 수 있다(못 들음). 마이크가 준비된 뒤에 prompt를 보여 준다. 먼저 보여 주면 첫말이 잘린다. */
+    private void listen(int f, String prompt, Consumer<List<String>> onHeard) {
         stopListening();
+        panelState.setText("잠시만요");
         recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         recognizer.setRecognitionListener(new RecognitionListener() {
             private boolean done;
@@ -589,6 +689,7 @@ public class MainActivity extends Activity {
                 if (done || f != flow) return;
                 done = true;
                 stopListening();
+                if (!heard.isEmpty()) panelHeard.setText("들은 말: " + heard.get(0));
                 onHeard.accept(heard);
             }
 
@@ -616,7 +717,12 @@ public class MainActivity extends Activity {
                 }
             }
 
-            @Override public void onReadyForSpeech(Bundle b) {}
+            @Override public void onReadyForSpeech(Bundle b) {
+                if (done || f != flow) return;
+                panelState.setText(prompt);
+                panel.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
+
             @Override public void onBeginningOfSpeech() {}
             @Override public void onRmsChanged(float v) {}
             @Override public void onBufferReceived(byte[] b) {}
@@ -791,9 +897,21 @@ public class MainActivity extends Activity {
         panelState.setId(R.id.state);
         panelState.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         p.addView(panelTo);
+        panelPeople = new LinearLayout(this);
+        HorizontalScrollView picker = new HorizontalScrollView(this);
+        picker.setHorizontalScrollBarEnabled(false);
+        picker.addView(panelPeople);
+        picker.setPadding(0, dp(12), 0, 0);
+        picker.setId(R.id.picker);
+        panelPicker = picker;
+        p.addView(picker);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, 0, 1);
         tp.setMargins(0, dp(12), 0, dp(12));
         p.addView(panelText, tp);
+        panelHeard = label("", 16, MUTED);
+        panelHeard.setMaxLines(2);
+        panelHeard.setPadding(0, 0, 0, dp(6));
+        p.addView(panelHeard);
         p.addView(panelState);
         sendButton = button("지금 보내기", 24, ACCENT, BG);
         sendButton.setId(R.id.send);
@@ -832,6 +950,7 @@ public class MainActivity extends Activity {
 
     private void refresh() {
         people.removeAllViews();
+        panelPeople.removeAllViews();
         for (int i = 0; i < store.recipients.size(); i++) {
             int index = i;
             boolean on = i == store.selected;
@@ -854,11 +973,14 @@ public class MainActivity extends Activity {
                         .show();
                 return true;
             });
-            addChip(chip);
+            addChip(people, chip);
+            TextView other = button(name, 20, on ? ACCENT : CARD, on ? BG : TEXT);
+            other.setOnClickListener(v -> pick(index));
+            addChip(panelPeople, other);
         }
         TextView add = button("+ 추가", 20, CARD, MUTED);
         add.setOnClickListener(v -> pickContact());
-        addChip(add);
+        addChip(people, add);
 
         grid.removeAllViews();
         LinearLayout row = null;
@@ -889,11 +1011,11 @@ public class MainActivity extends Activity {
         if (store.phrases.size() % 2 == 0) row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
     }
 
-    private void addChip(TextView chip) {
+    private void addChip(LinearLayout row, TextView chip) {
         chip.setMinWidth(dp(96));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(64));
         lp.rightMargin = dp(10);
-        people.addView(chip, lp);
+        row.addView(chip, lp);
     }
 
     private void editPhrase(int index) {
@@ -1003,11 +1125,15 @@ public class MainActivity extends Activity {
         t.setPadding(dp(12), dp(8), dp(12), dp(8));
         t.setClickable(true);
         t.setFocusable(true);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(bg);
-        shape.setCornerRadius(dp(18));
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 255, 255)), shape, null));
+        t.setBackground(background(bg));
         return t;
+    }
+
+    private RippleDrawable background(int color) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(18));
+        return new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 255, 255)), shape, null);
     }
 
     private void toast(String s) {

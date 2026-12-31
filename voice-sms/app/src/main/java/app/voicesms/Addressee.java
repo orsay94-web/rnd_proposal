@@ -120,7 +120,12 @@ final class Addressee {
                 // "엄마 문자 보내 줘"처럼 조사 없이 부르면 이름이 똑같을 때만 받는 사람으로 본다.
                 Matcher only = NAME_ONLY.matcher(h.trim());
                 if (to.isEmpty() && only.matches()) to = named(only.group(1), registered, contacts);
-                rest.add(only.matches() && !to.isEmpty() ? only.group(2) : h);
+                int space = h.trim().indexOf(' ');
+                List<Store.Recipient> called = space < 0 || only.matches() ? Collections.emptyList()
+                        : nickname(h.trim().substring(0, space), registered);
+                if (to.isEmpty()) to = called;
+                if (!called.isEmpty() && called.equals(to)) rest.add(h.trim().substring(space + 1).trim());
+                else rest.add(only.matches() && !to.isEmpty() ? only.group(2) : h);
             }
             first = false;
         }
@@ -138,6 +143,107 @@ final class Addressee {
             if (!hit.isEmpty()) return distinct(hit);
         }
         return Collections.emptyList();
+    }
+
+    private static final Pattern WHO = Pattern.compile("^(?:받는\\s?사람|수신자|상대)(?:을|를|은|만)?(?:\\s+(.*))?$");
+    private static final Pattern NOT_BUT = Pattern.compile("^.+?\\s*말고\\s*(.+)$");
+    private static final Pattern CHANGE = Pattern.compile("^(.*?)\\s*(?:으로|로|한테|에게|께)?\\s*(?:바꿔|바꾸|변경|고쳐)"
+            + "\\s*(?:해\\s?줘|해\\s?주세요|줘|줘요|주세요|줄래|해)?$");
+    private static final Pattern ONLY_TO = Pattern.compile("^(.{1,12}?)\\s*(?:한테|에게|께)\\s*(?:문자|메시지|메세지)?"
+            + "\\s*(?:(?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?|로|요|야)?$");
+
+    /**
+     * 받는 사람만 말했거나 바꿔 달라는 말이면 그 사람, 아니면 null.
+     * 바꿔 달라면서 이름이 없거나 못 찾았으면 to가 비어 있다.
+     */
+    static Addressee change(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        Addressee missing = null;
+        boolean first = true;
+        for (String h : heard) {
+            if (h == null || h.trim().isEmpty()) continue;
+            String t = h.trim().replaceAll("[.!?,]+$", "")
+                    .replaceFirst("^(?:아니(?:야|요|에요)?|아냐|잠깐만?)[,\\s]+", "");
+            boolean asked = false;
+            boolean named = false;
+            Matcher m = WHO.matcher(t);
+            if (m.matches()) {
+                asked = true;
+                t = m.group(1) == null ? "" : m.group(1);
+            }
+            m = NOT_BUT.matcher(t);
+            if (m.matches()) {
+                named = true;
+                t = m.group(1);
+            }
+            m = CHANGE.matcher(t);
+            if (m.matches()) {
+                asked = true;
+                t = m.group(1);
+            }
+            m = ONLY_TO.matcher(t);
+            if (m.matches()) {
+                named = true;
+                t = m.group(1);
+            }
+            List<Store.Recipient> to = t.isEmpty() ? Collections.emptyList()
+                    : person(t, asked || named, registered, contacts);
+            if (!to.isEmpty()) return new Addressee(to, null, false, heard, heard);
+            if (asked && missing == null) missing = new Addressee(to, t.isEmpty() ? null : t, false, heard, heard);
+            // 가장 유력한 말이 승인이나 거절이면 다른 후보에서 이름을 찾지 않는다.
+            if (first && !asked && SpeechParser.answer(Collections.singletonList(h)) != SpeechParser.Answer.UNKNOWN) {
+                return null;
+            }
+            first = false;
+        }
+        return missing;
+    }
+
+    /** "누구에게 보낼까요?"에 대한 대답. */
+    static List<Store.Recipient> who(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        Addressee a = change(heard, registered, contacts);
+        if (a != null && !a.to.isEmpty()) return a.to;
+        for (String h : heard) {
+            if (h == null || SpeechParser.answer(Collections.singletonList(h)) != SpeechParser.Answer.UNKNOWN) continue;
+            List<Store.Recipient> to = person(h.trim().replaceAll("(?:이?요|이?야|이?에요)?[.!?]*$", ""),
+                    true, registered, contacts);
+            if (!to.isEmpty()) return to;
+        }
+        return Collections.emptyList();
+    }
+
+    private static List<Store.Recipient> person(String said, boolean similar,
+                                                List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        Matcher m = NUMBER.matcher(said.trim());
+        if (m.matches()) {
+            String number = digits(m.group(1));
+            return Collections.singletonList(new Store.Recipient(pretty(number), number));
+        }
+        if (similar) return match(said, registered, contacts);
+        List<Store.Recipient> to = named(said, registered, contacts);
+        return to.isEmpty() ? nickname(said, registered) : to;
+    }
+
+    private static final Pattern FULL_NAME = Pattern.compile("^[김이박최정강조윤장임한오서신권황안송류유전홍고문손양배백허남심노]..$");
+
+    /**
+     * 등록한 별명은 음성인식이 자주 틀린다("콩콩이"를 "공공이"로). 몇 명뿐이니 조금 더 너그럽게 찾는다.
+     * 성과 이름은 한 글자만 달라도 다른 사람이라 여기서 찾지 않는다.
+     */
+    static List<Store.Recipient> nickname(String said, List<Store.Recipient> registered) {
+        String s = SpeechParser.strip(said);
+        List<Store.Recipient> best = new ArrayList<>();
+        double score = 0.7;
+        for (Store.Recipient p : registered) {
+            String n = SpeechParser.strip(p.name);
+            // "콩콩아 어디야"는 상대를 부르는 말이다.
+            if (n.length() < 3 || FULL_NAME.matcher(n).matches() || s.matches(".*[야아]") && !n.matches(".*[야아]")) continue;
+            double v = SpeechParser.similarity(s, n);
+            if (v < score) continue;
+            if (v > score) best.clear();
+            score = v;
+            best.add(p);
+        }
+        return distinct(best);
     }
 
     /** 똑같은 이름, 이름의 일부, 비슷한 소리 순서로 찾는다. 각 단계에서 앱에 등록한 사람이 먼저다. */
@@ -171,7 +277,7 @@ final class Addressee {
                 best.add(p);
             }
         }
-        return distinct(best);
+        return best.isEmpty() ? nickname(said, registered) : distinct(best);
     }
 
     private static List<Store.Recipient> distinct(List<Store.Recipient> in) {

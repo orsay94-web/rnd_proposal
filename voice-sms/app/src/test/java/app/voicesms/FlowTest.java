@@ -97,7 +97,7 @@ public class FlowTest {
         s.recipients.add(new Store.Recipient("엄마", "01000000001"));
         s.recipients.add(new Store.Recipient("김민수", "01000000002"));
         s.save();
-        controller = Robolectric.buildActivity(MainActivity.class).setup();
+        controller = Robolectric.buildActivity(MainActivity.class, new Intent("test")).setup();
         activity = controller.get();
     }
 
@@ -115,6 +115,37 @@ public class FlowTest {
         Bundle b = new Bundle();
         b.putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, new ArrayList<>(Arrays.asList(words)));
         shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).triggerOnResults(b);
+        wait(0);
+    }
+
+    private void ready() {
+        shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).triggerOnReadyForSpeech(new Bundle());
+        wait(0);
+    }
+
+    /** 마이크가 준비된 뒤의 안내. */
+    private String listening() {
+        ready();
+        return state();
+    }
+
+    /** 이미 떠 있는 앱을 다시 부를 때 폰이 하는 순서. */
+    private void call(Intent i) {
+        controller.pause().newIntent(i).resume();
+    }
+
+    private String shown() {
+        StringBuilder out = new StringBuilder();
+        ArrayList<View> all = new ArrayList<>();
+        activity.getWindow().getDecorView().findViewsWithText(all, "에게", View.FIND_VIEWS_WITH_TEXT);
+        for (View v : all) if (v.isShown()) out.append(((TextView) v).getText());
+        return out.toString();
+    }
+
+    private void tapPerson(int i) {
+        android.view.ViewGroup picker = activity.findViewById(R.id.picker);
+        assertTrue(picker.isShown());
+        ((android.view.ViewGroup) picker.getChildAt(0)).getChildAt(i).performClick();
         wait(0);
     }
 
@@ -208,7 +239,7 @@ public class FlowTest {
         Store s = new Store(app);
         s.claudeKey = "test-key";
         s.save();
-        activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        activity = Robolectric.buildActivity(MainActivity.class, new Intent("test")).setup().get();
     }
 
     private void awaitProposal() throws Exception {
@@ -323,7 +354,7 @@ public class FlowTest {
         assertEquals("잘 못 들었어요. 보내지 않았어요", state());
         activity.startVoice();
         wait(5000);
-        assertEquals("듣고 있어요", state());
+        assertEquals("듣고 있어요", listening());
     }
 
     @Test public void 이상한_답은_인터넷_문제로_안내하지_않는다() throws Exception {
@@ -347,16 +378,16 @@ public class FlowTest {
     }
 
     @Test public void 길게_누르기는_듣기만_시작한다() {
-        controller.newIntent(new Intent(Intent.ACTION_ASSIST));
+        call(new Intent(Intent.ACTION_ASSIST));
         wait(100);
-        assertEquals("듣고 있어요", state());
+        assertEquals("듣고 있어요", listening());
         wait(60_000);
         assertNull(sent());
     }
 
     @Test public void 카톡은_내용을_물어_카톡_화면을_연다() {
         activity.startVoice();
-        hear("귀염둥이 카톡 보내줘");
+        hear("막내둥이 카톡 보내줘");
         assertEquals("뭐라고 보낼까요?", state());
         hear("도착했어");
         assertNull(shadowOf(activity).peekNextStartedActivity());
@@ -370,15 +401,15 @@ public class FlowTest {
 
     @Test public void 카톡이라는_말이_내용이면_문자로_보낸다() {
         String[][] cases = {
-                {"귀염둥이 카톡 보내줘", "귀염둥이 문자 보내줘"},
-                {"귀염둥이한테 도착했다고 카톡 보내 줘", "귀염둥이한테 도착했다고 문자 보내 줘"},
-                {"카톡으로 귀염둥이한테 도착했다고 보내 줘", "귀염둥이한테 도착했다고 보내 줘"},
-                {"귀염둥이에게 카톡으로 이따 갈게", "귀염둥이에게 이따 갈게"},
+                {"막내둥이 카톡 보내줘", "막내둥이 문자 보내줘"},
+                {"막내둥이한테 도착했다고 카톡 보내 줘", "막내둥이한테 도착했다고 문자 보내 줘"},
+                {"카톡으로 막내둥이한테 도착했다고 보내 줘", "막내둥이한테 도착했다고 보내 줘"},
+                {"막내둥이에게 카톡으로 이따 갈게", "막내둥이에게 이따 갈게"},
                 {"엄마한테 카톡 봤어?", null},
                 {"엄마한테 카톡 확인하라고 문자 보내 줘", null}};
         for (String[] c : cases) assertEquals(c[1], Addressee.withoutTalk(c[0]));
-        Addressee a = Addressee.findTalk(Arrays.asList("귀염둥이 늦는다고 문자 보내 줘"));
-        assertEquals("귀염둥이", a.to.get(0).name);
+        Addressee a = Addressee.findTalk(Arrays.asList("막내둥이 늦는다고 문자 보내 줘"));
+        assertEquals("막내둥이", a.to.get(0).name);
         assertEquals("늦는다고 문자 보내 줘", a.rest.get(0));
     }
 
@@ -445,7 +476,7 @@ public class FlowTest {
         s.recipients.clear();
         s.selected = 0;
         s.save();
-        activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        activity = Robolectric.buildActivity(MainActivity.class, new Intent("test")).setup().get();
         activity.startVoice();
         hear("도착했어");
         assertEquals("누구에게 보낼지 못 들었어요. 보내지 않았어요", state());
@@ -477,27 +508,158 @@ public class FlowTest {
         Intent open = new Intent(Intent.ACTION_MAIN).setClassName(app, "app.voicesms.MainActivity");
         MainActivity fresh = Robolectric.buildActivity(MainActivity.class, open).setup().get();
         wait(100);
-        assertEquals("듣고 있어요", ((TextView) fresh.findViewById(R.id.state)).getText().toString());
+        ready();
+        assertEquals("듣고 있어요", stateOf(fresh));
         activity.findViewById(R.id.listen_on_open).performClick();
-        controller.newIntent(open);
+        call(open);
         wait(100);
         assertEquals("", state());
         Intent talk = new Intent(Intent.ACTION_MAIN).setClassName(app, "app.voicesms.TalkNow");
-        controller.newIntent(new Intent(talk).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY));
+        call(new Intent(talk).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY));
         wait(100);
         assertEquals("", state());
-        controller.newIntent(talk);
+        call(talk);
         wait(100);
-        assertEquals("듣고 있어요", state());
+        assertEquals("듣고 있어요", listening());
         wait(60_000);
         assertNull(sent());
     }
 
     @Test public void 핸들_버튼은_듣기만_시작한다() {
-        controller.newIntent(new Intent(Intent.ACTION_VOICE_COMMAND));
+        call(new Intent(Intent.ACTION_VOICE_COMMAND));
         wait(100);
-        assertEquals("듣고 있어요", state());
+        assertEquals("듣고 있어요", listening());
         wait(60_000);
         assertNull(sent());
+    }
+
+    private static String stateOf(MainActivity a) {
+        return a.findViewById(R.id.state).isShown() ? ((TextView) a.findViewById(R.id.state)).getText().toString() : "";
+    }
+
+    @Test public void 동작_이름_없이_열어도_바로_듣는다() {
+        Intent open = new Intent().setClassName(app, "app.voicesms.MainActivity");
+        MainActivity fresh = Robolectric.buildActivity(MainActivity.class, open).setup().get();
+        wait(100);
+        ready();
+        assertEquals("듣고 있어요", stateOf(fresh));
+    }
+
+    @Test public void 잠긴_채로_부르면_잠금을_푼_뒤에_듣는다() {
+        org.robolectric.shadows.ShadowKeyguardManager lock =
+                shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        Intent open = new Intent(Intent.ACTION_MAIN).setClassName(app, "app.voicesms.MainActivity");
+        for (long late : new long[] {5_000, 120_000}) {
+            lock.setKeyguardLocked(true);
+            org.robolectric.android.controller.ActivityController<MainActivity> c =
+                    Robolectric.buildActivity(MainActivity.class, open).setup();
+            wait(100);
+            assertEquals("", stateOf(c.get()));
+            c.pause().stop();
+            wait((int) late);
+            lock.setKeyguardLocked(false);
+            c.start().resume();
+            wait(100);
+            if (late < 60_000) ready();
+            assertEquals(late < 60_000 ? "듣고 있어요" : "", stateOf(c.get()));
+        }
+    }
+
+    @Test public void 듣는_화면에서_받는_사람을_눌러_바꾼다() throws Exception {
+        activity.startVoice();
+        ready();
+        shot("listening");
+        tapPerson(1);
+        assertEquals("김민수에게", shown());
+        assertEquals("뭐라고 보낼까요?", state());
+        hear("이따 갈게");
+        shot("confirm-people");
+        tapPerson(0);
+        assertEquals("엄마에게", shown());
+        assertNull(sent());
+        hear("보내");
+        assertEquals("01000000001", sent().getDestinationAddress());
+        assertEquals("이따 갈게", sent().getParts().get(0));
+    }
+
+    @Test public void 세는_중에_받는_사람을_바꾸면_다시_확인한다() {
+        activity.startPhrase("도착했어");
+        wait(1000);
+        tapPerson(1);
+        wait(10_000);
+        assertNull(sent());
+        hear("보내");
+        assertEquals("01000000002", sent().getDestinationAddress());
+    }
+
+    @Test public void 확인할_때_말로_받는_사람을_바꾼다() {
+        for (String said : new String[] {"김민수한테", "아니 김민수한테 보내 줘", "엄마 말고 김민수", "김민수로 바꿔 줘",
+                "받는 사람 김민수로 변경해 줘", "수신자 김민수", "김민수"}) {
+            activity.startVoice();
+            hear("이따 갈게");
+            assertEquals("엄마에게", shown());
+            hear(said);
+            assertEquals(said, "김민수에게", shown());
+            assertNull(said, sent());
+            hear("취소");
+            wait(5000);
+        }
+        activity.startVoice();
+        hear("이따 갈게");
+        hear("받는 사람 바꿔 줘");
+        assertEquals("이름이나 번호를 말하세요", askedState());
+        hear("박영희요");
+        assertEquals("박영희에게", shown());
+        hear("보내");
+        assertEquals("01000000011", sent().getDestinationAddress());
+        assertEquals("이따 갈게", sent().getParts().get(0));
+    }
+
+    private String askedState() {
+        wait(400);
+        return listening();
+    }
+
+    @Test public void 승인과_거절은_받는_사람으로_듣지_않는다() {
+        ArrayList<Store.Recipient> people = new ArrayList<>(new Store(app).recipients);
+        people.add(new Store.Recipient("콩콩이", "01000000003"));
+        for (String h : new String[] {"보내", "지금 바로 보내", "응 보내 줘", "취소", "보내지 마", "엄마한테 보내지 마", "다시",
+                "보내지 말고 기다려", "아니"}) {
+            assertNull(h, Addressee.change(Arrays.asList(h, "내일 봐"), people, new ArrayList<>()));
+        }
+    }
+
+    @Test public void 별명은_조금_틀리게_들려도_찾는다() {
+        ArrayList<Store.Recipient> people = new ArrayList<>();
+        people.add(new Store.Recipient("콩콩이", "01000000003"));
+        people.add(new Store.Recipient("막내둥이", "01000000004"));
+        people.add(new Store.Recipient("김민수", "01000000002"));
+        ArrayList<Store.Recipient> none = new ArrayList<>();
+        String[][] cases = {
+                {"공공이한테 도착했다고 보내 줘", "콩콩이"}, {"통통이한테 도착했다고 보내 줘", "콩콩이"},
+                {"망내둥이한테 도착했다고 보내 줘", "막내둥이"}, {"막내동이 도착했다고 보내 줘", "막내둥이"}};
+        for (String[] c : cases) {
+            Addressee a = Addressee.find(Arrays.asList(c[0]), people, none);
+            assertEquals(c[0], 1, a.to.size());
+            assertEquals(c[1], a.to.get(0).name);
+            assertEquals("도착했다고 보내 줘", a.rest.get(0));
+        }
+        for (String other : new String[] {"박민수한테 도착했다고 보내 줘", "막내둥아 어디야", "오늘은 늦을 것 같아"}) {
+            assertTrue(other, Addressee.find(Arrays.asList(other), people, none).to.isEmpty());
+        }
+    }
+
+    @Test public void 이름만_부르면_내용을_묻고_내용은_이름으로_보지_않는다() {
+        activity.startVoice();
+        hear("김민수");
+        assertEquals("뭐라고 보낼까요?", state());
+        assertEquals("김민수에게", shown());
+        hear("취소");
+        wait(5000);
+        activity.startVoice();
+        hear("약속 세 시로 바꿔 줘");
+        assertEquals("엄마에게", shown());
+        hear("보내");
+        assertEquals("약속 세 시로 바꿔 줘", sent().getParts().get(0));
     }
 }
