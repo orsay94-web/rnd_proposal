@@ -36,7 +36,8 @@ final class SpeechParser {
     private static final String SEND = "(?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?[.!]?$";
     /** 앱에 하는 지시. "사진 보내 줘"처럼 상대에게 하는 말은 남긴다. */
     static final Pattern COMMAND = Pattern.compile(
-            "(?:^|\\s*(?:문자|메시지|메세지)(?:로|를|좀)?|(?<=[라다냐자]고))\\s*" + SEND);
+            // "도착하면 문자 보내 줘"는 상대에게 하는 말이다.
+            "(?:^|(?<!면)(?<!면\\s)\\s*(?:문자|메시지|메세지)(?:로|를|좀)?|(?<=[라다냐자]고))\\s*" + SEND);
     private static final Pattern LOOSE_COMMAND = Pattern.compile("\\s*(?:문자|메시지|메세지)?\\s*" + SEND);
     private static final Pattern NO = Pattern.compile(
             "아니|취소|지마|지말|지않|말고|안보내|못보내|안돼|안되|안해|싫|그만|멈춰|잠깐|틀렸");

@@ -61,7 +61,33 @@ final class Addressee {
     private static final Pattern QUOTED_TO = Pattern.compile(
             "^(\\S+(?:\\s+(?:씨|님))?)\\s+(.+[라다냐자]고\\s*(?:" + MSG + "\\s*)?(?:보내|전해)\\s*(?:줘요|줘|주세요|줄래)?[.!]?)$");
     private static final Pattern ORDER_ONLY = Pattern.compile(
-            "^(?:" + MSG + "\\s*(?:보내|전해)?|보내|전해)\\s*(?:줘요|줘|주세요|줄래|기)?[.!]?$");
+            "^(?:" + MSG + "\\s*(?:하나만|하나|한\\s?통|좀)?\\s*(?:보내|전해|전송|써)?|보내|전해|전송)"
+                    + "\\s*(?:줘요|줘|주세요|줄래|기|고\\s?싶어|하기|해\\s?줘)?[.!?]?$");
+
+    private static final String ORDER = "(?:(?:보내|전송하|쓰|하)기(?:\\s*해\\s?(?:줘|주세요))?|(?:보내|전송해|써|적어|남겨|해)\\s*(?:줘요|줘라|줘|주세요|줄래|줄래요|달라고|봐)"
+            + "|보내|보내라|보내자|보낼래|보낼게|보낼게요|보내고\\s?싶어|보내려고|보내야\\s?돼|전송|전송해|쓸래|할래)";
+    private static final Pattern NAME_ORDER = Pattern.compile("^(.{1,12}?)\\s*" + TO + "?\\s*(?:(" + MSG + "|" + TALK
+            + "(?:으로|로|을|를|좀)?)\\s*(?:하나만|하나|한\\s?통|좀)?\\s*" + ORDER + ")[.!?]?$");
+    private static final Pattern TO_ORDER = Pattern.compile("^(.{1,12}?)\\s*" + TO
+            + "\\s*(?:보내|전송하)기(?:\\s*해\\s?(?:줘|주세요))?[.!?]?$");
+    private static final Pattern QUOTED_ORDER = Pattern.compile("^(.+[라다냐자]고)\\s*(" + MSG + "|" + TALK
+            + "(?:으로|로|을|를|좀)?)?\\s*(?:하나만|하나|한\\s?통|좀)?\\s*(?:(?:보내|전송하)기(?:\\s*해\\s?(?:줘|주세요))?"
+            + "|(?:보내|전송해|써|적어|남겨)\\s*(?:줘요|줘라|줘|주세요|줄래|줄래요|봐)|보내|보내라|전송|전송해)[.!?]?$");
+
+    /** "막내둥이에게 문자보내기", "막내둥이 문자 하나 써 줘"처럼 여러 가지로 하는 지시를 "보내 줘"로 맞춘다. */
+    private static String plainOrder(String t, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        Matcher m = NAME_ORDER.matcher(t);
+        if (m.matches() && !person(m.group(1), false, registered, contacts).isEmpty()) {
+            return m.group(1) + "한테 " + (m.group(2).matches(TALK + ".*") ? "카톡" : "문자") + " 보내 줘";
+        }
+        m = TO_ORDER.matcher(t);
+        if (m.matches()) return m.group(1) + "한테 문자 보내 줘";
+        m = QUOTED_ORDER.matcher(t);
+        if (m.matches()) {
+            return m.group(1) + (m.group(2) != null && m.group(2).matches(TALK + ".*") ? " 카톡" : "") + " 보내 줘";
+        }
+        return t;
+    }
 
     /** 말의 순서를 "누구한테 무엇이라고 보내 줘"로 맞춘다. "콩콩이 말고 막내둥이한테"에서는 앞사람을 뺀다. */
     static List<String> inOrder(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
@@ -77,7 +103,7 @@ final class Addressee {
             if (m.matches() && !person(m.group(1), false, registered, contacts).isEmpty()) t = m.group(2);
             m = ORDER_MIDDLE.matcher(t);
             if (m.matches()) t = m.group(1) + " " + m.group(2) + " 보내 줘";
-            out.add(t);
+            out.add(plainOrder(t, registered, contacts));
         }
         return out;
     }
@@ -216,6 +242,7 @@ final class Addressee {
             if (h == null || h.trim().isEmpty()) continue;
             String t = h.trim().replaceAll("[.!?,]+$", "")
                     .replaceFirst("^(?:아니(?:야|요|에요)?|아냐|잠깐만?)[,\\s]+", "");
+            t = plainOrder(t, registered, contacts);
             boolean asked = false;
             boolean named = false;
             if (t.matches("(?:내용|문구).*")) return null;
