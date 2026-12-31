@@ -16,10 +16,21 @@ final class Store {
     static final class Recipient {
         final String name;
         final String number;
+        /** 카카오톡 대화방. 이때 name은 방 이름이고 번호는 없다. */
+        final boolean kakao;
 
         Recipient(String name, String number) {
+            this(name, number, false);
+        }
+
+        private Recipient(String name, String number, boolean kakao) {
             this.name = name;
             this.number = number;
+            this.kakao = kakao;
+        }
+
+        static Recipient kakao(String room) {
+            return new Recipient(room, room, true);
         }
     }
 

@@ -42,6 +42,49 @@ final class Addressee {
             Pattern.compile("^" + ZERO + "[\\s-]*[1일][\\s-]*" + ZERO + "[\\s-]*" + DIGIT + "[\\s-]*" + DIGIT);
     private static final Pattern SEND = Pattern.compile("^(?:문자|메시지|메세지)?\\s*(?:로|를|좀)?\\s*(?:보내|전해)");
 
+    private static final String TALK = "(?:카\\s?톡|까\\s?톡|카카오\\s?톡)";
+    private static final Pattern TALK_LAST = Pattern.compile(
+            "^(.*?)\\s*" + TALK + "\\s*(?:으로|로|을|를|좀|하나)?\\s*(?:답장)?\\s*((?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?[.!]?)$");
+    private static final Pattern TALK_FIRST = Pattern.compile("^(.{1,12}?(?:한테|에게|께)\\s*)?" + TALK + "(?:으로|로)\\s+(.+)$");
+    private static final Pattern QUOTED = Pattern.compile("^(\\S+)\\s+(.+[라다냐자]고\\s*(?:문자|메시지|메세지).*)$");
+    private static final Pattern NAME_ONLY = Pattern.compile("^(.{1,12}?)\\s+((?:문자|메시지|메세지)\\s*(?:보내|전해)\\s*(?:줘|줘요|주세요|줄래)?[.!]?)$");
+
+    /** 카카오톡으로 보내 달라는 말이면 "카톡"을 뺀 말, 아니면 null. "카톡 봤어?" 같은 내용은 해당하지 않는다. */
+    static String withoutTalk(String heard) {
+        String h = heard.trim();
+        Matcher last = TALK_LAST.matcher(h);
+        if (last.matches()) return (last.group(1) + " 문자 " + last.group(2)).trim();
+        Matcher first = TALK_FIRST.matcher(h);
+        return first.matches() ? (first.group(1) == null ? "" : first.group(1)) + first.group(2) : null;
+    }
+
+    /** 카카오톡 대화방을 찾는다. 답장할 수 있는 방이 아니어도 부른 이름은 남긴다. 이름이 없으면 to가 비어 있다. */
+    static Addressee findTalk(List<String> heard, List<Store.Recipient> rooms) {
+        String name = null;
+        List<Store.Recipient> to = Collections.emptyList();
+        List<String> rest = new ArrayList<>();
+        for (String h : heard) {
+            String said = null;
+            String body = h;
+            for (Store.Recipient r : rooms) {
+                if (h.startsWith(r.name + " ") && (said == null || r.name.length() > said.length())) said = r.name;
+            }
+            if (said != null) body = h.substring(said.length()).trim();
+            for (Pattern p : new Pattern[] {SpeechParser.TO, QUOTED, NAME_ONLY}) {
+                Matcher m = p.matcher(h);
+                if (said != null || !m.matches()) continue;
+                said = m.group(1).trim();
+                body = m.group(2);
+            }
+            if (said == null) continue;
+            if (name == null) name = said;
+            if (to.isEmpty()) to = match(said, rooms, Collections.emptyList());
+            rest.add(body);
+        }
+        if (to.isEmpty() && name != null) to = Collections.singletonList(Store.Recipient.kakao(name));
+        return new Addressee(to, null, false, rest, heard);
+    }
+
     static Addressee find(List<String> heard, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
         String number = null;
         List<String> rest = new ArrayList<>();
@@ -80,12 +123,27 @@ final class Addressee {
                         && SpeechParser.COMMAND.matcher(m.group(2)).find()) unknown = m.group(1).trim();
                 rest.add(m.group(2));
             } else {
-                rest.add(h);
+                // "엄마 문자 보내 줘"처럼 조사 없이 부르면 이름이 똑같을 때만 받는 사람으로 본다.
+                Matcher only = NAME_ONLY.matcher(h.trim());
+                if (to.isEmpty() && only.matches()) to = named(only.group(1), registered, contacts);
+                rest.add(only.matches() && !to.isEmpty() ? only.group(2) : h);
             }
             first = false;
         }
         if (to.isEmpty()) return new Addressee(to, unknown, false, heard, heard);
         return new Addressee(to, null, false, rest, heard);
+    }
+
+    private static List<Store.Recipient> named(
+            String said, List<Store.Recipient> registered, List<Store.Recipient> contacts) {
+        for (List<Store.Recipient> people : java.util.Arrays.asList(registered, contacts)) {
+            List<Store.Recipient> hit = new ArrayList<>();
+            for (Store.Recipient p : people) {
+                if (SpeechParser.strip(p.name).equals(SpeechParser.strip(said))) hit.add(p);
+            }
+            if (!hit.isEmpty()) return distinct(hit);
+        }
+        return Collections.emptyList();
     }
 
     /** 똑같은 이름, 이름의 일부, 비슷한 소리 순서로 찾는다. 각 단계에서 앱에 등록한 사람이 먼저다. */
@@ -175,7 +233,7 @@ final class Addressee {
 
     /** 번호로 부른 사람은 숫자를 하나씩 읽는다. */
     static String say(Store.Recipient r) {
-        return r.name.equals(r.number) || r.name.matches("01[0-9]-[0-9]{3,4}-[0-9]{4}") ? sayDigits(r.name) : r.name;
+        return !r.kakao && r.name.equals(r.number) || r.name.matches("01[0-9]-[0-9]{3,4}-[0-9]{4}") ? sayDigits(r.name) : r.name;
     }
 
     static String sayDigits(String s) {
